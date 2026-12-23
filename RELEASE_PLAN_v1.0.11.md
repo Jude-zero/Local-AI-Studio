@@ -42,8 +42,8 @@ Output area:
 - [x] Output right-click left untouched; output remains read-only and has no paste binding.
 - [x] History UI wording updated.
 - [x] README and Portable artifact naming updated.
-- [ ] Automated tests and Windows CI pass.
-- [ ] Build and inspect v1.0.11 Portable ZIP and SHA-256.
+- [x] Automated tests and Windows CI pass.
+- [x] Build and inspect v1.0.11 Portable ZIP and SHA-256.
 - [ ] Jude's manual acceptance of the new build.
 
 ## Manual acceptance still required
@@ -56,6 +56,12 @@ Output area:
 - Output right-click remains unchanged; paste does nothing in output.
 - Confirm Chinese, multiline and large output copy correctly.
 - Verify all visible history labels and old JSON history compatibility.
+
+## Build verification — 2026-12-23
+- GitHub Actions Run `51305778272` completed successfully: Python compilation, VBScript syntax, unit tests, Portable ZIP build and artifact upload all passed.
+- Artifact: `Local-AI-Studio-v1.0.11-portable`, Artifact ID `17650603725`, expires 2027-03-23.
+- Portable ZIP SHA-256: `9810b61a43434b3782b5e773749c664d0c87e5c7933f44ac89e2ba9d67b682e7`.
+- Downloaded and inspected the artifact archive: expected package files and four empty data-directory markers only; no runtime JSON, logs, user reports, projects, assets or outputs.
 
 ## Delivery boundary
 Keep this work on `maintenance/v1.0.11`. Do not merge to main, publish a formal GitHub Release, change repository visibility, or alter v1.0.9/v1.0.10 artifacts without Jude's explicit approval.
