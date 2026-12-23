@@ -24,7 +24,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 APP_NAME = "Local AI Studio"
-APP_VERSION = "1.0.9"
+APP_VERSION = "1.0.10"
 DONE_PREFIX = "__LOCALAI_DONE__|"
 ERROR_PREFIX = "__LOCALAI_ERROR__|"
 PROMPT_PREFIX = "__LOCALAI_PROMPT__|"
@@ -149,6 +149,7 @@ def default_config() -> dict:
         "outputs_dir": str(data / "outputs"),
         "reports_dir": str(data / "reports"),
         "assets_dir": str(data / "assets"),
+        "save_history_reports": True,
     }
 
 
@@ -1078,17 +1079,20 @@ class LocalAIStudio(tk.Tk):
         threading.Thread(target=self._start_admin_listener, daemon=True).start()
 
     def _start_admin_listener(self):
-        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind(("127.0.0.1", 0))
-        server.listen(1)
-        server.settimeout(65)
-        host, port = server.getsockname()
-        token = secrets.token_urlsafe(32)
-        self.admin_listener = server
-        script = str(Path(__file__).resolve())
-        params = f'"{script}" --elevated-helper --host 127.0.0.1 --port {port} --token "{token}"'
+        server = None
+        client = None
+        connected = False
         try:
+            server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            server.settimeout(65)
+            host, port = server.getsockname()
+            token = secrets.token_urlsafe(32)
+            self.admin_listener = server
+            script = str(Path(__file__).resolve())
+            params = '"' + script + '" --elevated-helper --host 127.0.0.1 --port ' + str(port) + ' --token "' + token + '"'
             shell32 = ctypes.windll.shell32
             shell32.ShellExecuteW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_int]
             shell32.ShellExecuteW.restype = ctypes.c_void_p
@@ -1106,14 +1110,21 @@ class LocalAIStudio(tk.Tk):
                 raise RuntimeError("管理员会话身份验证失败。")
             client.sendall((json.dumps({"ok": True}) + "\n").encode("utf-8"))
             client.settimeout(None)
+            connected = True
             self.after(0, lambda: self._admin_connected(client, reader))
         except Exception as exc:
             self.after(0, lambda e=str(exc): self._admin_failed(e))
         finally:
-            try:
-                server.close()
-            except Exception:
-                pass
+            if server:
+                try:
+                    server.close()
+                except Exception:
+                    pass
+            if client and not connected:
+                try:
+                    client.close()
+                except Exception:
+                    pass
             self.admin_listener = None
 
     def _admin_connected(self, client, reader):
