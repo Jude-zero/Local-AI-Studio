@@ -1279,7 +1279,7 @@ class LocalAIStudio(tk.Tk):
             return key + separator + value
 
         result = re.sub(
-            r"""(?i)["']?\\b(password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|secret|client[_-]?secret|authorization)\\b["']?(\\s*[:=]\\s*)(?:"([^"]*)"|'([^']*)'|([^\\s,;&}]+))""",
+            r"""(?i)["']?\b(password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|secret|client[_-]?secret|authorization)\b["']?(\s*[:=]\s*)(?:"([^"]*)"|'([^']*)'|([^\s,;&}]+))""",
             redact_assignment, result
         )
         result = re.sub(
