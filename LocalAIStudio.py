@@ -1028,19 +1028,21 @@ class LocalAIStudio(tk.Tk):
             self.settings_vars[key].set(path)
 
     def save_settings(self):
+        candidate = dict(self.cfg)
         for key, var in self.settings_vars.items():
-            self.cfg[key] = var.get().strip()
-        data_parent = Path(self.cfg.get("projects_dir") or default_data_dir()).parent
-        self.cfg["data_dir"] = str(data_parent)
-        directory_errors = ensure_dirs(self.cfg)
+            candidate[key] = var.get().strip()
+        data_parent = Path(candidate.get("projects_dir") or default_data_dir()).parent
+        candidate["data_dir"] = str(data_parent)
+        directory_errors = ensure_dirs(candidate)
         if directory_errors:
-            messagebox.showerror("目录设置无效", "以下目录无法创建或访问，请检查路径和权限：\n\n" + "\n".join(directory_errors))
+            messagebox.showerror("目录设置无效", "以下目录无法创建或访问，请检查路径和权限：\\n\\n" + "\\n".join(directory_errors))
             return
         try:
-            save_config(self.cfg)
+            save_config(candidate)
         except Exception as exc:
             messagebox.showerror("设置保存失败", f"无法写入配置文件：{exc}")
             return
+        self.cfg = candidate
         for key in ("projects_dir", "outputs_dir", "reports_dir", "assets_dir"):
             label = getattr(self, f"folder_label_{key}", None)
             if label:
@@ -1050,16 +1052,17 @@ class LocalAIStudio(tk.Tk):
     def reset_settings(self):
         if not messagebox.askyesno("恢复默认路径", "确定恢复默认软件路径和目录吗？"):
             return
-        self.cfg = default_config()
-        directory_errors = ensure_dirs(self.cfg)
+        candidate = default_config()
+        directory_errors = ensure_dirs(candidate)
         if directory_errors:
-            messagebox.showerror("默认目录不可用", "无法创建默认目录：\n\n" + "\n".join(directory_errors))
+            messagebox.showerror("默认目录不可用", "无法创建默认目录：\\n\\n" + "\\n".join(directory_errors))
             return
         try:
-            save_config(self.cfg)
+            save_config(candidate)
         except Exception as exc:
             messagebox.showerror("设置保存失败", f"无法写入配置文件：{exc}")
             return
+        self.cfg = candidate
         self._load_settings_fields()
 
     def open_folder(self, key):
