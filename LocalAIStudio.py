@@ -798,7 +798,7 @@ class LocalAIStudio(tk.Tk):
         tk.Label(f, text="项目文件夹", bg="#f3f5f7", fg="#263445", font=("Microsoft YaHei UI", 13, "bold")).pack(anchor="w", pady=(12, 8))
         self.folder_rows = tk.Frame(f, bg="#ffffff", padx=16, pady=10)
         self.folder_rows.pack(fill="x")
-        for idx, (key, label) in enumerate((("projects_dir", "项目文件夹"), ("outputs_dir", "输出文件夹"), ("reports_dir", "报告文件夹"), ("assets_dir", "素材文件夹"))):
+        for idx, (key, label) in enumerate((("projects_dir", "项目文件夹"), ("outputs_dir", "输出文件夹"), ("reports_dir", "记录文件夹"), ("assets_dir", "素材文件夹"))):
             row = tk.Frame(self.folder_rows, bg="#ffffff")
             row.pack(fill="x", pady=7)
             tk.Label(row, text=label, bg="#ffffff", width=14, anchor="w", font=("Microsoft YaHei UI", 9, "bold")).pack(side="left")
@@ -988,7 +988,7 @@ class LocalAIStudio(tk.Tk):
             ("comfy_url", "ComfyUI API 地址", "text"),
             ("projects_dir", "项目文件夹", "dir"),
             ("outputs_dir", "输出文件夹", "dir"),
-            ("reports_dir", "报告文件夹", "dir"),
+            ("reports_dir", "记录文件夹", "dir"),
             ("assets_dir", "素材文件夹", "dir"),
         ]
         panel = tk.Frame(f, bg="#ffffff", padx=20, pady=20)
@@ -1023,7 +1023,7 @@ class LocalAIStudio(tk.Tk):
             "点击“停止并重启会话”会中断当前命令，并重启会话；变量和目录状态会丢失。\n\n"
             "交互输入\n"
             "脚本执行到 Read-Host 时，下方会出现输入框。输入后按 Enter 或点击发送继续执行。\n"
-            "Read-Host -AsSecureString 的输入会隐藏显示；交互输入不会写入历史报告。\n\n"
+            "Read-Host -AsSecureString 的输入会隐藏显示；交互输入不会写入历史记录。\n\n"
             "管理员权限\n"
             "点击“获取管理员权限”，在 Windows UAC 窗口确认后即可切换到管理员终端。\n"
             "普通和管理员终端是两个独立会话，变量和工作目录互不共享。\n\n"
@@ -1437,7 +1437,7 @@ class LocalAIStudio(tk.Tk):
             if char_count > 250000:
                 excess = char_count - 200000
                 self.output_text.delete("1.0", f"1.0 + {excess} chars")
-                self.output_text.insert("1.0", "[较早的屏幕输出已裁剪；历史报告（如已启用）保留完整任务记录。]\n")
+                self.output_text.insert("1.0", "[较早的屏幕输出已裁剪；历史记录（如已启用）保留完整任务记录。]\n")
         except (tk.TclError, TypeError, IndexError):
             pass
         self.output_text.see("end")
@@ -1600,7 +1600,7 @@ class LocalAIStudio(tk.Tk):
         except Exception as exc:
             self.cfg["save_history_reports"] = previous
             self.save_reports_var.set(previous)
-            messagebox.showerror("设置保存失败", f"无法保存历史报告设置：{exc}")
+            messagebox.showerror("设置保存失败", f"无法保存历史记录设置：{exc}")
 
     def refresh_history(self):
         for item in self.history_tree.get_children():
