@@ -8,6 +8,32 @@ sys.path.insert(0, str(ROOT))
 import LocalAIStudio
 
 
+class ProcessTreeTests(unittest.TestCase):
+    def test_windows_stop_targets_only_session_pid_tree(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        class FakeProcess:
+            pid = 43210
+            def poll(self):
+                return None
+            def wait(self, timeout=None):
+                return 0
+            def kill(self):
+                raise AssertionError("taskkill success should avoid fallback kill")
+
+        process = FakeProcess()
+        with patch.object(LocalAIStudio.os, "name", "nt"), patch.object(
+            LocalAIStudio.subprocess, "run", return_value=SimpleNamespace(returncode=0)
+        ) as run:
+            LocalAIStudio.PowerShellSession._terminate_process_tree(process)
+        command = run.call_args.args[0]
+        self.assertEqual(command[:2], ["taskkill.exe", "/PID"])
+        self.assertEqual(command[2], "43210")
+        self.assertIn("/T", command)
+        self.assertIn("/F", command)
+
+
 class ConfigurationTests(unittest.TestCase):
     def test_config_round_trip_is_atomic_and_preserves_values(self):
         import tempfile
