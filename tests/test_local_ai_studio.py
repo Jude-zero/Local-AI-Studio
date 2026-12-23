@@ -206,12 +206,15 @@ class SelectionCopyTests(unittest.TestCase):
             self.assertFalse(app._copy_selection(widget, silent=True))
         clipboard.assert_not_called()
 
-    def test_task_layout_places_five_actions_on_one_bottom_row(self):
+    def test_task_layout_uses_four_actions_with_status_above(self):
         source = (ROOT / "LocalAIStudio.py").read_text(encoding="utf-8")
-        self.assertIn('action_row = tk.Frame(output_actions', source)
-        self.assertIn('action_row.grid_columnconfigure(column, weight=1, uniform="output_actions")', source)
-        self.assertIn('self.stop_button.grid(row=0, column=4, sticky="ew"', source)
         self.assertIn('status_row = tk.Frame(output_actions', source)
+        self.assertIn('status_row.pack(fill="x", pady=(0, 5))', source)
+        self.assertIn('action_row = tk.Frame(output_actions', source)
+        self.assertIn('enumerate((6, 6, 4, 7))', source)
+        self.assertIn('self.stop_button.grid(row=0, column=3, sticky="ew"', source)
+        self.assertNotIn('text="复制选中内容"', source)
+        self.assertIn('输出区：鼠标左键拖选后自动复制', source)
         self.assertIn('self.output_text.bind("<ButtonRelease-1>"', source)
         self.assertNotIn('self.output_text.bind("<Button-3>"', source)
         self.assertIn('self.output_text.bind("<Control-c>"', source)
