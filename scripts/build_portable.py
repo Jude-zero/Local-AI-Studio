@@ -58,7 +58,6 @@ def main() -> None:
         )
         if names != expected:
             raise SystemExit(f"Unexpected Portable ZIP contents. Expected {sorted(expected)}, got {sorted(names)}")
-        forbidden = ("config.json", ".json", ".log", "projects/", "outputs/", "reports/", "assets/")
         # Only the four empty data-directory marker files are allowed below the data root.
         for name in names:
             if name.endswith((".json", ".log")):
@@ -68,7 +67,7 @@ def main() -> None:
 
     checksum = sha256(archive)
     checksum_path = archive.with_suffix(archive.suffix + ".sha256")
-    checksum_path.write_text(f"{checksum}  {archive.name}\\n", encoding="ascii")
+    checksum_path.write_text(f"{checksum}  {archive.name}\n", encoding="ascii")
     print(f"Portable ZIP: {archive}")
     print(f"Size: {archive.stat().st_size} bytes")
     print(f"SHA-256: {checksum}")
