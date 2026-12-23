@@ -176,7 +176,7 @@ def load_config() -> dict:
     except Exception as exc:
         messagebox.showwarning(
             "配置读取失败",
-            f"无法读取本地配置，当前将使用默认设置。原配置文件不会自动删除。\\n\\n{exc}"
+            f"无法读取本地配置，当前将使用默认设置。原配置文件不会自动删除。\n\n{exc}"
         )
     return cfg
 
@@ -1034,7 +1034,7 @@ class LocalAIStudio(tk.Tk):
         self.cfg["data_dir"] = str(data_parent)
         directory_errors = ensure_dirs(self.cfg)
         if directory_errors:
-            messagebox.showerror("目录设置无效", "以下目录无法创建或访问，请检查路径和权限：\\n\\n" + "\\n".join(directory_errors))
+            messagebox.showerror("目录设置无效", "以下目录无法创建或访问，请检查路径和权限：\n\n" + "\n".join(directory_errors))
             return
         try:
             save_config(self.cfg)
@@ -1053,7 +1053,7 @@ class LocalAIStudio(tk.Tk):
         self.cfg = default_config()
         directory_errors = ensure_dirs(self.cfg)
         if directory_errors:
-            messagebox.showerror("默认目录不可用", "无法创建默认目录：\\n\\n" + "\\n".join(directory_errors))
+            messagebox.showerror("默认目录不可用", "无法创建默认目录：\n\n" + "\n".join(directory_errors))
             return
         try:
             save_config(self.cfg)
