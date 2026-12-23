@@ -47,7 +47,11 @@ Output area:
 - [x] README and Portable artifact naming updated.
 - [x] Automated tests and Windows CI pass.
 - [x] Build and inspect v1.0.11 Portable ZIP and SHA-256.
-- [ ] Jude's manual acceptance of the new build.
+- [x] Core manual acceptance of the new build; see `MANUAL_ACCEPTANCE_REPORT_v1.0.11.md`.
+- [ ] Full regression sign-off (history page, final relaunch, child-process isolation and narrow-window layout) — intentionally not completed.
+
+## Manual acceptance status
+Core areas tested by Jude passed: toolbar layout, output selection auto-copy, input right-click paste without auto-execution, persistent variable and working directory, error recovery, stop/restart, and ordinary/elevated permission switching. History page and final close/relaunch checks were skipped at Jude's request. Child-process isolation and narrow-window layout remain unverified. See `MANUAL_ACCEPTANCE_REPORT_v1.0.11.md`.
 
 ## Manual acceptance still required
 - Stop button visibility at normal and narrower supported window sizes.
@@ -64,7 +68,7 @@ Output area:
 - Latest GitHub Actions Run `51317637612` completed successfully after the layout-test update: Python compilation, VBScript syntax, all automated tests, Portable ZIP build and artifact upload passed.
 - A second duplicate successful run `51317624895` was also produced for the same commit.
 - Latest artifact: `Local-AI-Studio-v1.0.11-portable`, Artifact ID `17655472288`, size 24,822 bytes, expires 2027-03-23.
-- CI status is green. Desktop manual acceptance by Jude remains outstanding; do not mark it complete based on CI alone.
+- CI status is green. Core desktop acceptance passed on 2026-12-23; full regression sign-off remains incomplete.
 
 ## Delivery boundary
 Keep this work on `maintenance/v1.0.11`. Do not merge to main, publish a formal GitHub Release, change repository visibility, or alter v1.0.9/v1.0.10 artifacts without Jude's explicit approval.
