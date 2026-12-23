@@ -899,7 +899,7 @@ class LocalAIStudio(tk.Tk):
         output_actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         ttk.Button(output_actions, text="复制本次结果", command=self.copy_current_result).pack(side="left")
         ttk.Button(output_actions, text="复制全部输出", command=self.copy_result).pack(side="left", padx=(8, 0))
-        ttk.Button(output_actions, text="复制当前行", command=self.copy_output_line).pack(side="left", padx=(8, 0))
+        ttk.Button(output_actions, text="复制选中内容", command=self.copy_output_line).pack(side="left", padx=(8, 0))
         ttk.Button(output_actions, text="清空输出", command=self.clear_output).pack(side="left", padx=(8, 0))
         self.stop_button = ttk.Button(
             output_actions, text="停止并重启会话", style="Danger.TButton", command=self.stop_session
@@ -1400,13 +1400,12 @@ class LocalAIStudio(tk.Tk):
     def copy_output_line(self):
         try:
             selection = self.output_text.tag_ranges("sel")
-            if selection:
-                text = self.output_text.get(selection[0], selection[1])
-            else:
-                line_index = self.output_text.index("insert")
-                text = self.output_text.get(f"{line_index} linestart", f"{line_index} lineend")
+            if not selection:
+                messagebox.showinfo("没有选中内容", "请先在输出区域拖动鼠标选中需要复制的文本或单行。")
+                return
+            text = self.output_text.get(selection[0], selection[1])
             if not text:
-                messagebox.showinfo("没有可复制内容", "请先选中一段输出，或将光标放在需要复制的行。")
+                messagebox.showinfo("没有可复制内容", "当前选区为空。")
                 return
             set_system_clipboard_text(text)
             self.task_status.configure(text="选中内容已复制并验证", fg="#159b79")
