@@ -73,7 +73,8 @@ def set_system_clipboard_text(text: str) -> None:
     kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
     kernel32.GlobalFree.restype = ctypes.c_void_p
 
-    payload = (text + "\0").encode("utf-16le")
+    normalized_text = text.replace("\r\n", "\n").replace("\n", "\r\n")
+    payload = (normalized_text + "\0").encode("utf-16le")
     memory = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(payload))
     if not memory:
         raise OSError("无法为剪贴板分配内存。")
@@ -123,7 +124,7 @@ def set_system_clipboard_text(text: str) -> None:
             actual = ctypes.wstring_at(pointer)
         finally:
             kernel32.GlobalUnlock(stored)
-        if actual != text:
+        if actual != normalized_text:
             raise OSError("剪贴板验证失败：写入内容与回读内容不一致。")
     finally:
         user32.CloseClipboard()
