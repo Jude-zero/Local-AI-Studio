@@ -320,6 +320,13 @@ class PowerShellSession:
             pass
 
     def start(self):
+        # Generate fresh protocol markers for every process start, including restarts.
+        self.protocol_nonce = secrets.token_hex(12)
+        self.protocol = protocol_tokens(self.protocol_nonce)
+        self.done_prefix = self.protocol["done"]
+        self.error_prefix = self.protocol["error"]
+        self.prompt_prefix = self.protocol["prompt"]
+        self.ready_prefix = self.protocol["ready"]
         exe = ps_executable()
         if not Path(exe).exists():
             self.emit({"type": "error", "text": "找不到 Windows PowerShell 5.1。"})
