@@ -1494,6 +1494,9 @@ class LocalAIStudio(tk.Tk):
 
 
 def main():
+    if sys.version_info < (3, 10):
+        messagebox.showerror("Python 版本不受支持", f"当前 Python 版本为 {sys.version.split()[0]}。请安装 Python 3.10 或更高版本后重试。")
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "--elevated-helper":
         args = {}
         tail = sys.argv[2:]
