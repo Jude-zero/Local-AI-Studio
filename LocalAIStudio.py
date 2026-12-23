@@ -24,7 +24,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 APP_NAME = "Local AI Studio"
-APP_VERSION = "1.0.10"
+APP_VERSION = "1.0.11"
 DONE_PREFIX = "__LOCALAI_DONE__|"
 ERROR_PREFIX = "__LOCALAI_ERROR__|"
 PROMPT_PREFIX = "__LOCALAI_PROMPT__|"
@@ -731,7 +731,7 @@ class LocalAIStudio(tk.Tk):
         tk.Label(side, text="LOCAL AI", bg="#ffffff", fg="#152536", font=("Microsoft YaHei UI", 21, "bold")).pack(anchor="w", padx=22, pady=(28, 0))
         tk.Label(side, text="STUDIO", bg="#ffffff", fg="#16a99a", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", padx=24, pady=(0, 4))
         tk.Label(side, text="ChatGPT 本地执行终端", bg="#ffffff", fg="#7a8492", font=("Microsoft YaHei UI", 9)).pack(anchor="w", padx=24, pady=(0, 28))
-        navs = [("overview", "检查总览"), ("task", "任务中心"), ("history", "历史报告"), ("settings", "设置"), ("help", "使用说明")]
+        navs = [("overview", "检查总览"), ("task", "任务中心"), ("history", "历史记录"), ("settings", "设置"), ("help", "使用说明")]
         for key, label in navs:
             btn = ttk.Button(side, text=label, style="Nav.TButton", command=lambda k=key: self.show_page(k))
             btn.pack(fill="x", padx=12, pady=4)
@@ -920,30 +920,48 @@ class LocalAIStudio(tk.Tk):
 
         output_actions = tk.Frame(right, bg="#ffffff")
         output_actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-        ttk.Button(output_actions, text="复制本次结果", command=self.copy_current_result).pack(side="left")
-        ttk.Button(output_actions, text="复制全部输出", command=self.copy_result).pack(side="left", padx=(8, 0))
-        ttk.Button(output_actions, text="复制选中内容", command=self.copy_output_line).pack(side="left", padx=(8, 0))
-        ttk.Button(output_actions, text="清空输出", command=self.clear_output).pack(side="left", padx=(8, 0))
+        copy_row = tk.Frame(output_actions, bg="#ffffff")
+        copy_row.pack(fill="x")
+        ttk.Button(copy_row, text="复制本次结果", command=self.copy_current_result).pack(side="left")
+        ttk.Button(copy_row, text="复制全部输出", command=self.copy_result).pack(side="left", padx=(8, 0))
+        action_row = tk.Frame(output_actions, bg="#ffffff")
+        action_row.pack(fill="x", pady=(8, 0))
+        ttk.Button(action_row, text="复制选中内容", command=self.copy_output_line).pack(side="left")
+        ttk.Button(action_row, text="清空输出", command=self.clear_output).pack(side="left", padx=(8, 0))
+        control_row = tk.Frame(output_actions, bg="#ffffff")
+        control_row.pack(fill="x", pady=(8, 0))
         self.stop_button = ttk.Button(
-            output_actions, text="停止并重启会话", style="Danger.TButton", command=self.stop_session
+            control_row, text="停止并重启会话", style="Danger.TButton", command=self.stop_session
         )
-        self.stop_button.pack(side="left", padx=8)
-        self.task_status = tk.Label(output_actions, text="就绪", bg="#ffffff", fg="#718096")
+        self.stop_button.pack(side="left")
+        self.task_status = tk.Label(control_row, text="就绪", bg="#ffffff", fg="#718096")
         self.task_status.pack(side="right")
 
+        # Output is read-only: selection copies, keyboard copy works, and right-click is untouched.
+        self.output_text.bind("<ButtonRelease-1>", self._output_selection_released, add="+")
+        self.output_text.bind("<Control-c>", self._copy_output_shortcut)
+        self.output_text.bind("<Control-C>", self._copy_output_shortcut)
+        self.output_text.bind("<Control-a>", self._select_all_output)
+        self.output_text.bind("<Control-A>", self._select_all_output)
+        # Input keeps terminal-style paste behavior and explicit selection copy.
+        self.input_text.bind("<Control-c>", self._copy_input_shortcut)
+        self.input_text.bind("<Control-C>", self._copy_input_shortcut)
+        self.input_text.bind("<Control-a>", self._select_all_input)
+        self.input_text.bind("<Control-A>", self._select_all_input)
+
         tk.Label(
-            f, text="粘贴按钮 / 右键 / Ctrl+V 粘贴 · Enter 执行 · Shift+Enter 换行",
+            f, text="输入区：右键 / Ctrl+V / Shift+Insert 粘贴 · Enter 执行 · Shift+Enter 换行；输出区：拖选自动复制 / Ctrl+C 复制",
             bg="#f3f5f7", fg="#7b8794", font=("Microsoft YaHei UI", 9)
         ).pack(anchor="w", pady=(10, 0))
 
     def _build_history(self):
         f = self._page("history")
-        self._header(f, "历史报告", "查看执行记录，复制结果或打开报告文件夹。")
+        self._header(f, "历史记录", "查看历史执行记录，复制内容或打开记录文件夹。")
         bar = tk.Frame(f, bg="#f3f5f7")
         bar.pack(fill="x", pady=(0, 12))
-        ttk.Button(bar, text="刷新报告", style="Accent.TButton", command=self.refresh_history).pack(side="left")
-        ttk.Button(bar, text="打开报告文件夹", command=lambda: self.open_folder("reports_dir")).pack(side="left", padx=8)
-        ttk.Button(bar, text="复制选中报告", command=self.copy_selected_report).pack(side="left")
+        ttk.Button(bar, text="刷新记录", style="Accent.TButton", command=self.refresh_history).pack(side="left")
+        ttk.Button(bar, text="打开记录文件夹", command=lambda: self.open_folder("reports_dir")).pack(side="left", padx=8)
+        ttk.Button(bar, text="复制选中记录", command=self.copy_selected_report).pack(side="left")
         self.save_reports_var = tk.BooleanVar(value=self.cfg.get("save_history_reports", True))
         ttk.Checkbutton(bar, text="保存执行历史", variable=self.save_reports_var, command=self._toggle_history_saving).pack(side="right")
         cols = ("time", "session", "command", "status")
@@ -1437,21 +1455,50 @@ class LocalAIStudio(tk.Tk):
             self.task_status.configure(text="复制失败", fg="#b54747")
             messagebox.showerror("复制失败", f"无法可靠写入系统剪贴板：{exc}")
 
-    def copy_output_line(self):
+    def _copy_selection(self, widget, silent=False):
         try:
-            selection = self.output_text.tag_ranges("sel")
+            selection = widget.tag_ranges("sel")
             if not selection:
-                messagebox.showinfo("没有选中内容", "请先在输出区域拖动鼠标选中需要复制的文本或单行。")
-                return
-            text = self.output_text.get(selection[0], selection[1])
+                return False
+            text = widget.get(selection[0], selection[1])
             if not text:
-                messagebox.showinfo("没有可复制内容", "当前选区为空。")
-                return
+                return False
             set_system_clipboard_text(text)
-            self.task_status.configure(text="选中内容已复制并验证", fg="#159b79")
+            if not silent:
+                self.task_status.configure(text="选中内容已复制并验证", fg="#159b79")
+            return True
         except Exception as exc:
-            self.task_status.configure(text="复制失败", fg="#b54747")
-            messagebox.showerror("复制失败", f"无法可靠写入系统剪贴板：{exc}")
+            if not silent:
+                self.task_status.configure(text="复制失败", fg="#b54747")
+                messagebox.showerror("复制失败", f"无法可靠写入系统剪贴板：{exc}")
+            return False
+
+    def _output_selection_released(self, _event=None):
+        # Let Tk finish updating the selection before copying it.
+        try:
+            self.after_idle(lambda: self._copy_selection(self.output_text, silent=True))
+        except tk.TclError:
+            pass
+
+    def _copy_output_shortcut(self, _event=None):
+        self._copy_selection(self.output_text)
+        return "break"
+
+    def _copy_input_shortcut(self, _event=None):
+        self._copy_selection(self.input_text)
+        return "break"
+
+    def _select_all_output(self, _event=None):
+        self.output_text.tag_add("sel", "1.0", "end-1c")
+        return "break"
+
+    def _select_all_input(self, _event=None):
+        self.input_text.tag_add("sel", "1.0", "end-1c")
+        return "break"
+
+    def copy_output_line(self):
+        if not self._copy_selection(self.output_text):
+            messagebox.showinfo("没有选中内容", "请先在输出区域拖动鼠标选中需要复制的文本或单行。")
 
     def copy_result(self):
         # Copy the complete text currently visible in the output panel.
@@ -1549,7 +1596,7 @@ class LocalAIStudio(tk.Tk):
         try:
             save_config(self.cfg)
             state = "已开启" if enabled else "已关闭"
-            messagebox.showinfo("历史报告设置", f"执行历史保存{state}。已有报告不会被删除。")
+            messagebox.showinfo("历史记录设置", f"执行历史保存{state}。已有记录不会被删除。")
         except Exception as exc:
             self.cfg["save_history_reports"] = previous
             self.save_reports_var.set(previous)
@@ -1578,7 +1625,7 @@ class LocalAIStudio(tk.Tk):
     def copy_selected_report(self):
         selected = self.history_tree.selection()
         if not selected:
-            messagebox.showinfo("请选择报告", "请先选择一条历史报告。")
+            messagebox.showinfo("请选择记录", "请先选择一条历史记录。")
             return
         path = self.history_map.get(selected[0])
         if not path:
