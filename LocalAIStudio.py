@@ -920,31 +920,29 @@ class LocalAIStudio(tk.Tk):
 
         output_actions = tk.Frame(right, bg="#ffffff")
         output_actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-        # Keep all five output actions on one compact, equal-width row.
+        # Keep status above the four essential actions; selection copy is automatic.
+        status_row = tk.Frame(output_actions, bg="#ffffff")
+        status_row.pack(fill="x", pady=(0, 5))
+        self.task_status = tk.Label(status_row, text="就绪", bg="#ffffff", fg="#718096")
+        self.task_status.pack(side="right")
+
         action_row = tk.Frame(output_actions, bg="#ffffff")
         action_row.pack(fill="x")
-        for column in range(5):
-            action_row.grid_columnconfigure(column, weight=1, uniform="output_actions")
+        for column, weight in enumerate((6, 6, 4, 7)):
+            action_row.grid_columnconfigure(column, weight=weight, uniform="output_actions")
         ttk.Button(action_row, text="复制本次结果", command=self.copy_current_result).grid(
             row=0, column=0, sticky="ew", padx=(0, 3)
         )
         ttk.Button(action_row, text="复制全部输出", command=self.copy_result).grid(
             row=0, column=1, sticky="ew", padx=3
         )
-        ttk.Button(action_row, text="复制选中内容", command=self.copy_output_line).grid(
-            row=0, column=2, sticky="ew", padx=3
-        )
         ttk.Button(action_row, text="清空输出", command=self.clear_output).grid(
-            row=0, column=3, sticky="ew", padx=3
+            row=0, column=2, sticky="ew", padx=3
         )
         self.stop_button = ttk.Button(
             action_row, text="停止并重启会话", style="Danger.TButton", command=self.stop_session
         )
-        self.stop_button.grid(row=0, column=4, sticky="ew", padx=(3, 0))
-        status_row = tk.Frame(output_actions, bg="#ffffff")
-        status_row.pack(fill="x", pady=(5, 0))
-        self.task_status = tk.Label(status_row, text="就绪", bg="#ffffff", fg="#718096")
-        self.task_status.pack(side="right")
+        self.stop_button.grid(row=0, column=3, sticky="ew", padx=(3, 0))
 
         # Output is read-only: selection copies, keyboard copy works, and right-click is untouched.
         self.output_text.bind("<ButtonRelease-1>", self._output_selection_released, add="+")
@@ -959,7 +957,7 @@ class LocalAIStudio(tk.Tk):
         self.input_text.bind("<Control-A>", self._select_all_input)
 
         tk.Label(
-            f, text="输入区：右键 / Ctrl+V / Shift+Insert 粘贴 · Enter 执行 · Shift+Enter 换行；输出区：拖选自动复制 / Ctrl+C 复制",
+            f, text="输入区：鼠标右键粘贴；输出区：鼠标左键拖选后自动复制",
             bg="#f3f5f7", fg="#7b8794", font=("Microsoft YaHei UI", 9)
         ).pack(anchor="w", pady=(10, 0))
 
