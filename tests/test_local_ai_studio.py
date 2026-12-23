@@ -180,3 +180,37 @@ class RedactionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SelectionCopyTests(unittest.TestCase):
+    def test_copy_selection_uses_verified_system_clipboard(self):
+        from unittest.mock import Mock, patch
+
+        widget = Mock()
+        widget.tag_ranges.return_value = ("1.0", "1.8")
+        widget.get.return_value = "selected"
+        app = object.__new__(LocalAIStudio.LocalAIStudio)
+        app.task_status = Mock()
+        with patch.object(LocalAIStudio, "set_system_clipboard_text") as clipboard:
+            self.assertTrue(app._copy_selection(widget))
+        clipboard.assert_called_once_with("selected")
+        app.task_status.configure.assert_called_once()
+
+    def test_copy_selection_without_selection_does_not_touch_clipboard(self):
+        from unittest.mock import Mock, patch
+
+        widget = Mock()
+        widget.tag_ranges.return_value = ()
+        app = object.__new__(LocalAIStudio.LocalAIStudio)
+        with patch.object(LocalAIStudio, "set_system_clipboard_text") as clipboard:
+            self.assertFalse(app._copy_selection(widget, silent=True))
+        clipboard.assert_not_called()
+
+    def test_task_layout_keeps_stop_control_in_separate_row(self):
+        source = (ROOT / "LocalAIStudio.py").read_text(encoding="utf-8")
+        self.assertIn('control_row = tk.Frame(output_actions', source)
+        self.assertIn('self.stop_button.pack(side="left")', source)
+        self.assertIn('self.output_text.bind("<ButtonRelease-1>"', source)
+        self.assertNotIn('self.output_text.bind("<Button-3>"', source)
+        self.assertIn('self.output_text.bind("<Control-c>"', source)
+        self.assertIn('self.input_text.bind("<Button-3>"', source)
