@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 PACKAGE_NAME = "Local-AI-Studio"
-ZIP_NAME = "Local-AI-Studio-v1.0.10-portable.zip"
+ZIP_NAME = "Local-AI-Studio-v1.0.11-portable.zip"
 FILES = ("LocalAIStudio.py", "Start-LocalAIStudio.vbs", "README.md", "LICENSE")
 DATA_DIRS = ("assets", "outputs", "projects", "reports")
 
