@@ -1366,7 +1366,7 @@ class LocalAIStudio(tk.Tk):
         self.output_text.configure(state="disabled")
 
     def copy_current_result(self):
-        text = "\\n".join(self.current_output) if self.current_task else self.last_result
+        text = "\n".join(self.current_output) if self.current_task else self.last_result
         if not text:
             messagebox.showinfo("暂无结果", "当前没有可复制的本次任务结果。")
             return
