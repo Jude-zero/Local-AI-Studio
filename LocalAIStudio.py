@@ -349,15 +349,36 @@ class PowerShellSession:
         else:
             self._write_line("INPUT|" + payload)
 
+    @staticmethod
+    def _terminate_process_tree(proc):
+        """Stop this session process and its descendants without touching unrelated processes."""
+        if not proc or proc.poll() is not None:
+            return
+        if os.name == "nt":
+            try:
+                result = subprocess.run(
+                    ["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
+                    capture_output=True, text=True, encoding="utf-8",
+                    errors="replace", timeout=10, creationflags=CREATE_NO_WINDOW
+                )
+                if result.returncode == 0:
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    return
+            except Exception:
+                pass
+        try:
+            proc.kill()
+            proc.wait(timeout=3)
+        except Exception:
+            pass
+
     def stop_and_restart(self):
         old = self.proc
         self.alive = False
-        try:
-            if old and old.poll() is None:
-                old.kill()
-                old.wait(timeout=3)
-        except Exception:
-            pass
+        self._terminate_process_tree(old)
         self.emit({"type": "reset", "text": "当前命令已停止，会话已重启；此前变量和目录状态已清空。"})
         self.start()
 
@@ -368,7 +389,7 @@ class PowerShellSession:
                     self._write_line("QUIT")
                 except Exception:
                     pass
-                self.proc.terminate()
+                self._terminate_process_tree(self.proc)
         except Exception:
             pass
         self.alive = False
