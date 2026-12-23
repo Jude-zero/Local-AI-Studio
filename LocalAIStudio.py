@@ -1259,9 +1259,9 @@ class LocalAIStudio(tk.Tk):
         result = str(text or "")
         result = re.sub(
             r"(-----BEGIN [A-Z ]*PRIVATE KEY-----).*?(-----END [A-Z ]*PRIVATE KEY-----)",
-            r"\\1<已隐藏>\\2", result, flags=re.DOTALL
+            r"\1<已隐藏>\2", result, flags=re.DOTALL
         )
-        result = re.sub(r"(?i)\\bBearer\\s+[A-Za-z0-9._~+/-]+=*", "Bearer <已隐藏>", result)
+        result = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*", "Bearer <已隐藏>", result)
 
         def redact_assignment(match):
             key, separator, double_value, single_value, plain_value = match.groups()
@@ -1274,12 +1274,12 @@ class LocalAIStudio(tk.Tk):
             return key + separator + value
 
         result = re.sub(
-            r"""(?i)\\b(password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|secret|client[_-]?secret|authorization)\\b(\\s*[:=]\\s*)(?:"([^"]*)"|'([^']*)'|([^\\s,;&]+))""",
+            r"""(?i)\b(password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|secret|client[_-]?secret|authorization)\b(\s*[:=]\s*)(?:"([^"]*)"|'([^']*)'|([^\s,;&]+))""",
             redact_assignment, result
         )
         result = re.sub(
-            r"""(?i)(--(?:password|passwd|pwd|token|api[-_]?key|secret|authorization)(?:=|\\s+))(?:"[^"]*"|'[^']*'|[^\\s]+)""",
-            r"\\1<已隐藏>", result
+            r"""(?i)(--(?:password|passwd|pwd|token|api[-_]?key|secret|authorization)(?:=|\s+))(?:"[^"]*"|'[^']*'|[^\s]+)""",
+            r"\1<已隐藏>", result
         )
         return result
 
