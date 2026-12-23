@@ -165,28 +165,41 @@ def default_config() -> dict:
 
 def load_config() -> dict:
     cfg = default_config()
-    path = app_config_dir() / "config.json"
-    if path.exists():
-        try:
+    try:
+        path = app_config_dir() / "config.json"
+        if path.exists():
             saved = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(saved, dict):
                 cfg.update(saved)
-        except Exception:
-            pass
+            else:
+                raise ValueError("配置文件根节点必须是 JSON 对象。")
+    except Exception as exc:
+        messagebox.showwarning(
+            "配置读取失败",
+            f"无法读取本地配置，当前将使用默认设置。原配置文件不会自动删除。\\n\\n{exc}"
+        )
     return cfg
 
 
 def save_config(cfg: dict) -> None:
     path = app_config_dir() / "config.json"
-    path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
 
 
-def ensure_dirs(cfg: dict) -> None:
+def ensure_dirs(cfg: dict) -> list:
+    errors = []
     for key in ("data_dir", "projects_dir", "outputs_dir", "reports_dir", "assets_dir"):
+        value = str(cfg.get(key, "")).strip()
+        if not value:
+            errors.append(f"{key} 未配置目录路径。")
+            continue
         try:
-            Path(cfg[key]).mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
+            Path(value).mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            errors.append(f"{key}：{value}（{exc}）")
+    return errors
 
 
 def ps_executable() -> str:
@@ -660,7 +673,9 @@ class LocalAIStudio(tk.Tk):
         self.minsize(1000, 680)
         self.configure(bg="#f3f5f7")
         self.cfg = load_config()
-        ensure_dirs(self.cfg)
+        directory_errors = ensure_dirs(self.cfg)
+        if directory_errors:
+            messagebox.showwarning("数据目录不可用", "部分数据目录无法创建或访问：\\n\\n" + "\\n".join(directory_errors))
         self.normal_session = None
         self.admin_session = None
         self.active_session = "normal"
@@ -1017,8 +1032,15 @@ class LocalAIStudio(tk.Tk):
             self.cfg[key] = var.get().strip()
         data_parent = Path(self.cfg.get("projects_dir") or default_data_dir()).parent
         self.cfg["data_dir"] = str(data_parent)
-        ensure_dirs(self.cfg)
-        save_config(self.cfg)
+        directory_errors = ensure_dirs(self.cfg)
+        if directory_errors:
+            messagebox.showerror("目录设置无效", "以下目录无法创建或访问，请检查路径和权限：\\n\\n" + "\\n".join(directory_errors))
+            return
+        try:
+            save_config(self.cfg)
+        except Exception as exc:
+            messagebox.showerror("设置保存失败", f"无法写入配置文件：{exc}")
+            return
         for key in ("projects_dir", "outputs_dir", "reports_dir", "assets_dir"):
             label = getattr(self, f"folder_label_{key}", None)
             if label:
@@ -1029,17 +1051,24 @@ class LocalAIStudio(tk.Tk):
         if not messagebox.askyesno("恢复默认路径", "确定恢复默认软件路径和目录吗？"):
             return
         self.cfg = default_config()
-        ensure_dirs(self.cfg)
-        save_config(self.cfg)
+        directory_errors = ensure_dirs(self.cfg)
+        if directory_errors:
+            messagebox.showerror("默认目录不可用", "无法创建默认目录：\\n\\n" + "\\n".join(directory_errors))
+            return
+        try:
+            save_config(self.cfg)
+        except Exception as exc:
+            messagebox.showerror("设置保存失败", f"无法写入配置文件：{exc}")
+            return
         self._load_settings_fields()
 
     def open_folder(self, key):
-        path = Path(self.cfg.get(key, ""))
-        path.mkdir(parents=True, exist_ok=True)
         try:
+            path = Path(self.cfg.get(key, ""))
+            path.mkdir(parents=True, exist_ok=True)
             os.startfile(str(path))
         except Exception as exc:
-            messagebox.showerror("无法打开文件夹", str(exc))
+            messagebox.showerror("无法打开文件夹", f"目录不可用：{exc}")
 
     def refresh_environment(self):
         for _key, (_card, detail) in self.env_cards.items():
