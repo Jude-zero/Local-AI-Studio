@@ -8,6 +8,15 @@ sys.path.insert(0, str(ROOT))
 import LocalAIStudio
 
 
+class ProtocolTests(unittest.TestCase):
+    def test_session_protocol_tokens_are_unique(self):
+        first = LocalAIStudio.protocol_tokens("nonce-one")
+        second = LocalAIStudio.protocol_tokens("nonce-two")
+        self.assertTrue(set(first.values()).isdisjoint(set(second.values())))
+        self.assertIn("nonce-one", first["ready"])
+        self.assertIn("nonce-two", second["done"])
+
+
 class RedactionTests(unittest.TestCase):
     def redact(self, value):
         return LocalAIStudio.LocalAIStudio._redact(value)
