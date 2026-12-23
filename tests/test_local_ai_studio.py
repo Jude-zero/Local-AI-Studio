@@ -50,6 +50,34 @@ class ConfigurationTests(unittest.TestCase):
             self.assertTrue((folder / "config.json").is_file())
             self.assertFalse((folder / "config.json.tmp").exists())
 
+    def test_report_save_redacts_and_can_be_disabled(self):
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temporary:
+            app = object.__new__(LocalAIStudio.LocalAIStudio)
+            app.cfg = {"reports_dir": temporary, "save_history_reports": True}
+            task = {
+                "id": "redaction-test",
+                "command": 'password="sample secret"',
+                "output": "Authorization: Bearer sample.token.value",
+                "started_perf": 1.0,
+            }
+            app._save_report(task)
+            reports = list(Path(temporary).glob("*.json"))
+            self.assertEqual(len(reports), 1)
+            saved = json.loads(reports[0].read_text(encoding="utf-8"))
+            self.assertNotIn("sample secret", saved["command"])
+            self.assertNotIn("sample.token.value", saved["output"])
+            self.assertNotIn("started_perf", saved)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            app = object.__new__(LocalAIStudio.LocalAIStudio)
+            app.cfg = {"reports_dir": temporary, "save_history_reports": False}
+            app._save_report(task)
+            self.assertEqual(list(Path(temporary).glob("*.json")), [])
+
+
     def test_invalid_config_is_preserved_and_warns(self):
         import tempfile
         from unittest.mock import patch
