@@ -861,6 +861,7 @@ class LocalAIStudio(tk.Tk):
         output_actions = tk.Frame(right, bg="#ffffff")
         output_actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         ttk.Button(output_actions, text="复制结果", command=self.copy_result).pack(side="left")
+        ttk.Button(output_actions, text="清空输出", command=self.clear_output).pack(side="left", padx=(8, 0))
         self.stop_button = ttk.Button(
             output_actions, text="停止并重启会话", style="Danger.TButton", command=self.stop_session
         )
@@ -881,6 +882,8 @@ class LocalAIStudio(tk.Tk):
         ttk.Button(bar, text="刷新报告", style="Accent.TButton", command=self.refresh_history).pack(side="left")
         ttk.Button(bar, text="打开报告文件夹", command=lambda: self.open_folder("reports_dir")).pack(side="left", padx=8)
         ttk.Button(bar, text="复制选中报告", command=self.copy_selected_report).pack(side="left")
+        self.save_reports_var = tk.BooleanVar(value=self.cfg.get("save_history_reports", True))
+        ttk.Checkbutton(bar, text="保存执行历史", variable=self.save_reports_var, command=self._toggle_history_saving).pack(side="right")
         cols = ("time", "session", "command", "status")
         self.history_tree = ttk.Treeview(f, columns=cols, show="headings", selectmode="browse")
         self.history_tree.heading("time", text="时间")
@@ -1240,6 +1243,8 @@ class LocalAIStudio(tk.Tk):
         self._append_output(f"\n[执行{label}，耗时 {elapsed:.2f}s]\n")
 
     def _save_report(self, task):
+        if not self.cfg.get("save_history_reports", True):
+            return
         try:
             report_dir = Path(self.cfg["reports_dir"])
             report_dir.mkdir(parents=True, exist_ok=True)
@@ -1326,6 +1331,14 @@ class LocalAIStudio(tk.Tk):
     def _append_output(self, text):
         self.output_text.configure(state="normal")
         self.output_text.insert("end", text)
+        try:
+            char_count = self.output_text.count("1.0", "end-1c", "chars")[0]
+            if char_count > 250000:
+                excess = char_count - 200000
+                self.output_text.delete("1.0", f"1.0 + {excess} chars")
+                self.output_text.insert("1.0", "[较早的屏幕输出已裁剪；历史报告（如已启用）保留完整任务记录。]\n")
+        except (tk.TclError, TypeError, IndexError):
+            pass
         self.output_text.see("end")
         self.output_text.configure(state="disabled")
 
@@ -1417,6 +1430,19 @@ class LocalAIStudio(tk.Tk):
         except tk.TclError:
             pass
         return "break"
+
+    def _toggle_history_saving(self):
+        enabled = bool(self.save_reports_var.get())
+        previous = bool(self.cfg.get("save_history_reports", True))
+        self.cfg["save_history_reports"] = enabled
+        try:
+            save_config(self.cfg)
+            state = "已开启" if enabled else "已关闭"
+            messagebox.showinfo("历史报告设置", f"执行历史保存{state}。已有报告不会被删除。")
+        except Exception as exc:
+            self.cfg["save_history_reports"] = previous
+            self.save_reports_var.set(previous)
+            messagebox.showerror("设置保存失败", f"无法保存历史报告设置：{exc}")
 
     def refresh_history(self):
         for item in self.history_tree.get_children():
