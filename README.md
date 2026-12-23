@@ -2,7 +2,7 @@
 
 **A lightweight Windows desktop terminal for ChatGPT-assisted local execution.**
 
-Current maintenance target: **v1.0.10** (development branch; not yet released).
+Current maintenance target: **v1.0.11** (development branch; not yet released).
 
 Local AI Studio runs PowerShell commands on your own Windows computer and returns the output to your ChatGPT workflow. It uses a persistent PowerShell session and does not require an API key.
 
@@ -18,7 +18,7 @@ Local AI Studio 是一款面向 ChatGPT 的 Windows 本地执行终端。它将 
 - **快速粘贴**：支持粘贴按钮、鼠标右键、Ctrl+V 和 Shift+Insert。
 - **快捷执行**：Enter 执行，Shift+Enter 换行。
 - **结果复制**：区分复制本次结果、全部屏幕输出和选中内容；复制后会回读系统剪贴板验证。
-- **历史报告**：可查看本地执行报告，也可关闭后续历史保存。
+- **历史记录**：可查看本地执行记录，也可关闭后续历史保存。
 - **管理员权限**：通过 Windows UAC 请求独立的管理员 PowerShell 会话。
 - **会话管理**：停止并重启会话；停止时会尝试终止该会话的子进程树。
 
@@ -48,9 +48,9 @@ Local AI Studio 是一款面向 ChatGPT 的 Windows 本地执行终端。它将 
 
 ### 数据与隐私
 
-- 配置、项目、素材、输出和历史报告默认保存在程序同级的 `Local-AI-Studio-Data` 文件夹。
+- 配置、项目、素材、输出和历史记录默认保存在程序同级的 `Local-AI-Studio-Data` 文件夹。
 - 历史报告可能包含执行命令和命令输出。软件会对常见密码、Token、API Key、Bearer Token、命令行凭据参数和 PEM 私钥内容进行尽力脱敏，但不能保证识别所有秘密格式。
-- 可在“历史报告”页面关闭后续执行历史保存。关闭不会删除已有报告。
+- 可在“历史记录”页面关闭后续执行历史保存。关闭不会删除已有报告。
 - Portable ZIP 只包含程序文件、说明、许可证和空数据目录标记，不应包含用户自己的配置、报告、项目、素材或输出。
 - 不要将 `Local-AI-Studio-Data` 上传到公开仓库或分享给他人。
 - 本软件会执行用户提交的本地命令。执行未知或不可信命令前，请先检查命令内容；管理员会话尤其需要谨慎。
@@ -70,8 +70,8 @@ Local AI Studio 是一款面向 ChatGPT 的 Windows 本地执行终端。它将 
 | Persistent session | Keep PowerShell variables and working directory between commands. |
 | Command execution | Run PowerShell commands locally. |
 | Output capture | Display output, errors, exit code and elapsed time. |
-| Clipboard | Paste commands and copy current result, full visible output or selected text with clipboard read-back verification. |
-| History reports | Browse local execution reports and disable future report saving. |
+| Clipboard | Input area supports paste shortcuts; read-only output area auto-copies text selections and supports Ctrl+C. Output right-click behavior is unchanged. |
+| History reports | Browse local execution records and disable future report saving. |
 | Administrator session | Request a separate elevated session through Windows UAC. |
 | Process cleanup | Stop the PowerShell session and attempt to terminate its child process tree. |
 
