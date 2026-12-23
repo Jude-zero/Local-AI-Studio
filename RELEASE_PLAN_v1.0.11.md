@@ -58,10 +58,10 @@ Output area:
 - Verify all visible history labels and old JSON history compatibility.
 
 ## Build verification — 2026-12-23
-- GitHub Actions Run `51305778272` completed successfully: Python compilation, VBScript syntax, unit tests, Portable ZIP build and artifact upload all passed.
-- Artifact: `Local-AI-Studio-v1.0.11-portable`, Artifact ID `17650603725`, expires 2027-03-23.
-- Portable ZIP SHA-256: `9810b61a43434b3782b5e773749c664d0c87e5c7933f44ac89e2ba9d67b682e7`.
-- Downloaded and inspected the artifact archive: expected package files and four empty data-directory markers only; no runtime JSON, logs, user reports, projects, assets or outputs.
+- Latest GitHub Actions Run `51317637612` completed successfully after the layout-test update: Python compilation, VBScript syntax, all automated tests, Portable ZIP build and artifact upload passed.
+- A second duplicate successful run `51317624895` was also produced for the same commit.
+- Latest artifact: `Local-AI-Studio-v1.0.11-portable`, Artifact ID `17655472288`, size 24,822 bytes, expires 2027-03-23.
+- CI status is green. Desktop manual acceptance by Jude remains outstanding; do not mark it complete based on CI alone.
 
 ## Delivery boundary
 Keep this work on `maintenance/v1.0.11`. Do not merge to main, publish a formal GitHub Release, change repository visibility, or alter v1.0.9/v1.0.10 artifacts without Jude's explicit approval.
