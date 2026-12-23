@@ -42,8 +42,8 @@
 
 **Portable 构建记录**
 - GitHub Actions Run：[#51296275570](https://github.com/Jude-zero/Local-AI-Studio/actions/runs/51296275570)
-- Artifact ID：`17645858277`（预计保留至 2027-03-23）
-- Portable ZIP SHA-256：`d25f4ac458a856efa73870f60bffb59782e25f256c2189258df8cb9c736d7fb2`
+- Artifact ID：`17645484222`（预计保留至 2027-03-23）
+- Portable ZIP SHA-256：`4e95846b65b63d61792f3a3c55834d473450c58f99e84615c09522778c4619a5`
 
 
 注意：脱敏属于 best-effort，不保证识别所有秘密格式；历史报告默认开启，用户可自行关闭。CI 的自动化通过不代表 GUI、UAC、真实剪贴板和真实进程树场景已经人工通过。
