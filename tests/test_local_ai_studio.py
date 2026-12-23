@@ -8,6 +8,41 @@ sys.path.insert(0, str(ROOT))
 import LocalAIStudio
 
 
+class ConfigurationTests(unittest.TestCase):
+    def test_config_round_trip_is_atomic_and_preserves_values(self):
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            values = LocalAIStudio.default_config()
+            values["save_history_reports"] = False
+            with patch.object(LocalAIStudio, "app_config_dir", return_value=folder):
+                LocalAIStudio.save_config(values)
+                loaded = LocalAIStudio.load_config()
+            self.assertFalse(loaded["save_history_reports"])
+            self.assertTrue((folder / "config.json").is_file())
+            self.assertFalse((folder / "config.json.tmp").exists())
+
+    def test_directory_creation_errors_are_reported(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            blocker = root / "not-a-directory"
+            blocker.write_text("x", encoding="utf-8")
+            cfg = {
+                "data_dir": str(blocker / "data"),
+                "projects_dir": str(root / "projects"),
+                "outputs_dir": str(root / "outputs"),
+                "reports_dir": str(root / "reports"),
+                "assets_dir": str(root / "assets"),
+            }
+            errors = LocalAIStudio.ensure_dirs(cfg)
+            self.assertTrue(any("data_dir" in error for error in errors))
+            self.assertTrue((root / "projects").is_dir())
+
+
 class ProtocolTests(unittest.TestCase):
     def test_session_protocol_tokens_are_unique(self):
         first = LocalAIStudio.protocol_tokens("nonce-one")
