@@ -46,7 +46,7 @@ jobs:
         with:
           name: Local-AI-Studio-v1.0.11-portable
           path: |
-            dist/Local-AI-Studio-v1.0.10-portable.zip
-            dist/Local-AI-Studio-v1.0.10-portable.zip.sha256
+            dist/Local-AI-Studio-v1.0.11-portable.zip
+            dist/Local-AI-Studio-v1.0.11-portable.zip.sha256
           if-no-files-found: error
           retention-days: 90
