@@ -1035,7 +1035,7 @@ class LocalAIStudio(tk.Tk):
         candidate["data_dir"] = str(data_parent)
         directory_errors = ensure_dirs(candidate)
         if directory_errors:
-            messagebox.showerror("目录设置无效", "以下目录无法创建或访问，请检查路径和权限：\\n\\n" + "\\n".join(directory_errors))
+            messagebox.showerror("目录设置无效", "以下目录无法创建或访问，请检查路径和权限：\n\n" + "\n".join(directory_errors))
             return
         try:
             save_config(candidate)
@@ -1055,7 +1055,7 @@ class LocalAIStudio(tk.Tk):
         candidate = default_config()
         directory_errors = ensure_dirs(candidate)
         if directory_errors:
-            messagebox.showerror("默认目录不可用", "无法创建默认目录：\\n\\n" + "\\n".join(directory_errors))
+            messagebox.showerror("默认目录不可用", "无法创建默认目录：\n\n" + "\n".join(directory_errors))
             return
         try:
             save_config(candidate)
