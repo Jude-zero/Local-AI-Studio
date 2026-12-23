@@ -41,9 +41,9 @@
 - [ ] 人工验收通过后，等待 Jude 明确批准再合并 PR 或发布正式 Release。
 
 **Portable 构建记录**
-- GitHub Actions Run：[#51296617345](https://github.com/Jude-zero/Local-AI-Studio/actions/runs/51296275570)
-- Artifact ID：`17645484331`（预计保留至 2027-03-23）
-- Portable ZIP SHA-256：`48c37e4b47fe0b8aa10fd37d7ffdf54dcd9dc1f4e62bf5b33b4bec9b9a6e9721`
+- GitHub Actions Run：[#51296753459](https://github.com/Jude-zero/Local-AI-Studio/actions/runs/51296275570)
+- Artifact ID：`17647376447`（预计保留至 2027-03-23）
+- Portable ZIP SHA-256：`5d2cf4642611da2a11a425f8724427b1c9b9c168f1b5ec3dc1d24d2abda0a89e`
 
 
 注意：脱敏属于 best-effort，不保证识别所有秘密格式；历史报告默认开启，用户可自行关闭。CI 的自动化通过不代表 GUI、UAC、真实剪贴板和真实进程树场景已经人工通过。
