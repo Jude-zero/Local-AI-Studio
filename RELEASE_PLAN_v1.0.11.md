@@ -5,8 +5,11 @@
 Fix and refine the Windows terminal interaction based on Jude's v1.0.10 manual acceptance.
 
 ### LAS-010 — Task action layout and stop/restart visibility (P0)
-- Keep Stop and Restart Session visible in a dedicated action row.
-- Preserve copy and clear actions.
+- Keep Stop and Restart Session visible in the bottom action row.
+- Keep only the essential actions: 复制本次结果、复制全部输出、清空输出、停止并重启会话.
+- Remove 复制选中内容 because output drag-selection already copies automatically.
+- Place task status above the action row, right-aligned.
+- Keep the bottom hint focused on mouse behavior: input right-click paste and output left-drag auto-copy.
 - Verify process-tree stop/restart behavior and ensure unrelated PowerShell processes are not targeted.
 - The in-app stop/restart control and child-process cleanup remain manual acceptance items.
 
@@ -24,7 +27,7 @@ Output area:
 - Ctrl+C copies selected text; Ctrl+A selects all output.
 - No paste support.
 - Do not add or override a right-click handler; preserve the widget/system's existing right-click behavior.
-- Keep the existing explicit copy buttons.
+- Keep the existing essential copy buttons; omit the redundant selection-copy button.
 
 ### LAS-012 — Rename History Reports to History Records (P1)
 - Navigation label: 历史记录.
