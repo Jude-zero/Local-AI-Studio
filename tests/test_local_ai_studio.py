@@ -50,6 +50,23 @@ class ConfigurationTests(unittest.TestCase):
             self.assertTrue((folder / "config.json").is_file())
             self.assertFalse((folder / "config.json.tmp").exists())
 
+    def test_invalid_config_is_preserved_and_warns(self):
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            config = folder / "config.json"
+            config.write_text("{ invalid json", encoding="utf-8")
+            with patch.object(LocalAIStudio, "app_config_dir", return_value=folder), patch.object(
+                LocalAIStudio.messagebox, "showwarning"
+            ) as warning:
+                loaded = LocalAIStudio.load_config()
+            self.assertTrue(config.exists())
+            self.assertTrue(loaded["save_history_reports"])
+            warning.assert_called_once()
+
+
     def test_directory_creation_errors_are_reported(self):
         import tempfile
 
