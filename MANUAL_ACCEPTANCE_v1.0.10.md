@@ -5,10 +5,11 @@
 ## 1. Download and clean extraction
 
 - [ ] Open the repository's Actions tab and select the latest successful **Windows tests and Portable build** run for `maintenance/v1.0.10`.
-- [ ] Download the `Local-AI-Studio-v1.0.10-portable` artifact and extract the ZIP to a new, separate folder.
+- [ ] Download the `Local-AI-Studio-v1.0.10-portable` Actions artifact and extract the outer artifact ZIP.
+- [ ] Inside it, locate `Local-AI-Studio-v1.0.10-portable.zip` and its `.sha256` sidecar; compare the inner ZIP hash with the sidecar.
+- [ ] Extract the inner Portable ZIP to a new, separate folder.
 - [ ] Confirm the package contains `LocalAIStudio.py`, `Start-LocalAIStudio.vbs`, `README.md`, `LICENSE`, and empty `Local-AI-Studio-Data` subfolders.
 - [ ] Confirm there is no pre-existing `config.json`, report JSON, project, asset, output or log data in the package.
-- [ ] Compare the downloaded ZIP SHA-256 with the accompanying `.sha256` file.
 
 ## 2. Startup and Python detection
 
