@@ -25,7 +25,7 @@ Jude 已明确要求：先把 v1.0.10 全部开发完成，再由 Jude 从仓库
 - 便携版必须通过白名单打包；绝不包含 `Local-AI-Studio-Data/config.json`、历史报告、项目、素材、输出或日志。
 - 不合并 main、不创建正式 Release、不修改仓库可见性，除非 Jude 在人工验收后明确批准。
 - 开发侧最终提交 `589b307649c9c70cf37c57a3490998a5cd81979f` 的 Windows CI 已通过；Portable ZIP 已检查完整性、白名单清单和 SHA-256。
-- 最近一次已验证 Portable 工件：Actions Run `51296275570`，Artifact ID `17645484222`，SHA-256 `4e95846b65b63d61792f3a3c55834d473450c58f99e84615c09522778c4619a5`，预计保留至 2027-03-23。
+- 最近一次已验证 Portable 工件：Actions Run `51296617345`，Artifact ID `17645484331`，SHA-256 `48c37e4b47fe0b8aa10fd37d7ffdf54dcd9dc1f4e62bf5b33b4bec9b9a6e9721`，预计保留至 2027-03-23。
 - 后续不要重复已完成开发；重点是检查最终文档提交的 CI，然后等待 Jude 统一完成 `MANUAL_ACCEPTANCE_v1.0.10.md` 中的本机人工验收。
 
 ## 当前状态
