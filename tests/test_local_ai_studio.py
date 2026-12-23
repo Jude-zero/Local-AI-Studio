@@ -70,6 +70,26 @@ class ConfigurationTests(unittest.TestCase):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_bootstrap_uses_all_session_specific_markers(self):
+        tokens = LocalAIStudio.protocol_tokens("test-nonce")
+        script = (
+            LocalAIStudio.BOOTSTRAP_PS
+            .replace(LocalAIStudio.DONE_PREFIX, tokens["done"])
+            .replace(LocalAIStudio.ERROR_PREFIX, tokens["error"])
+            .replace(LocalAIStudio.PROMPT_PREFIX, tokens["prompt"])
+            .replace(LocalAIStudio.READY_PREFIX, tokens["ready"])
+        )
+        for token in tokens.values():
+            self.assertIn(token, script)
+        for fixed in (
+            LocalAIStudio.DONE_PREFIX,
+            LocalAIStudio.ERROR_PREFIX,
+            LocalAIStudio.PROMPT_PREFIX,
+            LocalAIStudio.READY_PREFIX,
+        ):
+            self.assertNotIn(fixed, script)
+
+
     def test_session_protocol_tokens_are_unique(self):
         first = LocalAIStudio.protocol_tokens("nonce-one")
         second = LocalAIStudio.protocol_tokens("nonce-two")
