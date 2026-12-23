@@ -31,7 +31,9 @@
 - [ ] Press Ctrl+A in output; confirm all output is selected.
 - [ ] Confirm output is read-only and does not accept paste.
 - [ ] Right-click output; confirm the app has not introduced a custom paste action or changed right-click behavior.
-- [ ] Test explicit buttons: 复制本次结果、复制全部输出、复制选中内容.
+- [ ] Test explicit buttons: 复制本次结果、复制全部输出.
+- [ ] Confirm the toolbar has four buttons in one row; 就绪 status appears above the buttons; 复制选中内容 button is absent.
+- [ ] Confirm the bottom hint only explains mouse behavior: input right-click paste and output left-drag auto-copy.
 - [ ] Confirm Chinese, line breaks, first/last lines and longer output remain intact.
 
 ## 5. Stop/restart layout and process cleanup
