@@ -1290,10 +1290,10 @@ class LocalAIStudio(tk.Tk):
             r"\1<已隐藏>\2", result, flags=re.DOTALL
         )
         result = re.sub(
-            r"(?i)(\\bAuthorization\\s*:\\s*)(Bearer|Basic|Token)\\s+[^\\s,;]+",
+            r"(?i)(\bAuthorization\s*:\s*)(Bearer|Basic|Token)\s+[^\s,;]+",
             lambda match: match.group(1) + match.group(2) + " <已隐藏>", result
         )
-        result = re.sub(r"(?i)\\bBearer\\s+[A-Za-z0-9._~+/-]+=*", "Bearer <已隐藏>", result)
+        result = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*", "Bearer <已隐藏>", result)
 
         def redact_assignment(match):
             key, separator, double_value, single_value, plain_value = match.groups()
