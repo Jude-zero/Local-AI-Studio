@@ -24,7 +24,9 @@ Jude 已明确要求：先把 v1.0.10 全部开发完成，再由 Jude 从仓库
 - 已加入 Windows Actions 自动化测试与 Portable ZIP 工件构建；工件保留期需确保足够长，交付时提供直接 Actions 工件下载入口。
 - 便携版必须通过白名单打包；绝不包含 `Local-AI-Studio-Data/config.json`、历史报告、项目、素材、输出或日志。
 - 不合并 main、不创建正式 Release、不修改仓库可见性，除非 Jude 在人工验收后明确批准。
-- 后续继续完成剩余代码审查、CI 修复、便携包构建验证、README/Release Notes 和集中人工验收清单。
+- 开发侧最终提交 `589b307649c9c70cf37c57a3490998a5cd81979f` 的 Windows CI 已通过；Portable ZIP 已检查完整性、白名单清单和 SHA-256。
+- 最近一次已验证 Portable 工件：Actions Run `51296275570`，Artifact ID `17645858277`，SHA-256 `d25f4ac458a856efa73870f60bffb59782e25f256c2189258df8cb9c736d7fb2`，预计保留至 2027-03-23。
+- 后续不要重复已完成开发；重点是检查最终文档提交的 CI，然后等待 Jude 统一完成 `MANUAL_ACCEPTANCE_v1.0.10.md` 中的本机人工验收。
 
 ## 当前状态
 
