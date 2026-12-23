@@ -222,13 +222,17 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Local AI Studio runtime data
-Local-AI-Studio-Data/config.json
-Local-AI-Studio-Data/projects/*
-!Local-AI-Studio-Data/projects/.keep
-Local-AI-Studio-Data/outputs/*
-!Local-AI-Studio-Data/outputs/.keep
-Local-AI-Studio-Data/reports/*
-!Local-AI-Studio-Data/reports/.keep
+# Local AI Studio runtime data: ignore everything except empty directory markers.
+Local-AI-Studio-Data/*
+!Local-AI-Studio-Data/assets/
+!Local-AI-Studio-Data/outputs/
+!Local-AI-Studio-Data/projects/
+!Local-AI-Studio-Data/reports/
 Local-AI-Studio-Data/assets/*
 !Local-AI-Studio-Data/assets/.keep
+Local-AI-Studio-Data/outputs/*
+!Local-AI-Studio-Data/outputs/.keep
+Local-AI-Studio-Data/projects/*
+!Local-AI-Studio-Data/projects/.keep
+Local-AI-Studio-Data/reports/*
+!Local-AI-Studio-Data/reports/.keep

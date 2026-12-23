@@ -1,9 +1,52 @@
 # Local AI Studio v1.0.10 — 可靠性修复版
 
-> 状态：已规划，等待 Codex 同步后立即开发  
+> 状态：开发中（独立分支），自动化与打包持续验证；最终本机手工验收待 Jude 统一进行  
 > 规划日期：2026-12-18  
 > 当前基线：v1.0.9  
 > 目标：修复已确认的剪贴板缺陷，补强本地数据隐私与运行稳定性，并建立可重复测试、打包的交付流程。
+
+## 2026-12-23 开发进度
+
+当前开发分支：`maintenance/v1.0.10`  
+当前原则：先完成全部计划内开发、自动化检查和 Portable ZIP 构建，再交付给 Jude 进行一次集中人工测试。人工验收前不合并 main、不发布正式 Release。
+
+已完成代码/工程工作（尚未等同于最终验收通过）：
+
+- [x] 任务中心、历史报告、选中内容三种复制入口统一使用 Windows 原生 Unicode 剪贴板写入和回读验证。
+- [x] 任务中心支持区分“复制本次结果”和“复制全部输出”。
+- [x] 历史报告增加保存开关；关闭后不再创建新报告，已有报告不删除。
+- [x] 常见 Bearer Token、密码/Token/API Key 字段、命令行凭据参数和 PEM 私钥内容尽力脱敏，并加入回归测试。
+- [x] Python 启动器优先检测 Python Launcher，其次检查 PATH 与常见安装目录；程序要求 Python 3.10+。
+- [x] 管理员 Socket 初始化、连接、超时和失败清理纳入 try/finally。
+- [x] 停止/关闭 PowerShell 会话时，优先使用 taskkill /T 终止该会话进程树；仅按会话 PID 操作，不使用宽泛进程名结束。
+- [x] PowerShell 会话协议标记改为每会话随机 nonce，降低普通命令输出与协议消息冲突的可能。
+- [x] 输出面板增加清空入口和容量上限；屏幕裁剪不删除历史报告。
+- [x] 新增 Windows GitHub Actions：语法检查、回归测试、Portable ZIP 构建和工件上传。
+- [x] 新增白名单式 Portable ZIP 构建脚本，仅包含程序、说明、许可证和空数据目录标记文件。
+- [x] README 已同步 Python 要求、启动方式、数据目录和历史报告隐私说明。
+- [x] 配置 JSON 损坏时明确警告并保留原文件；目录创建、设置保存和打开目录失败时显示具体错误；配置采用临时文件替换方式写入。
+- [x] 新增配置读写、目录错误、报告脱敏/开关、进程树调用和协议 nonce 自动化回归测试。
+- [x] 扩大 `.gitignore` 的运行数据保护范围，默认忽略整个本地数据目录，仅放行四个空目录标记文件。
+- [x] 新增集中式人工验收清单和 v1.0.10 Draft Release Notes。
+
+最终交付状态（开发侧）：
+
+- [x] 最终代码提交 `589b307649c9c70cf37c57a3490998a5cd81979f` 的 Windows GitHub Actions 全部通过：Python 编译、VBScript 启动器语法检查、自动化测试、Portable ZIP 构建与工件上传。
+- [x] Portable ZIP 已从 Actions 工件下载并检查：ZIP 完整性通过；文件清单仅含程序、README、LICENSE 和四个空数据目录标记；未发现 JSON、日志或用户运行数据。
+- [x] SHA-256 sidecar 与实际 Portable ZIP 哈希一致。
+- [x] VBScript 启动器已在 Windows Runner 上完成语法检查；用户本机实际启动仍待人工验收。
+- [x] 已建立集中式人工验收清单：`MANUAL_ACCEPTANCE_v1.0.10.md`。
+- [x] 已建立 Draft Release Notes：`RELEASE_NOTES_v1.0.10_DRAFT.md`。
+- [ ] Jude 本机人工验收：真实剪贴板粘贴、GUI、UAC、持续会话、快捷键、进程树终止、干净解压启动。
+- [ ] 人工验收通过后，等待 Jude 明确批准再合并 PR 或发布正式 Release。
+
+**Portable 构建记录**
+- GitHub Actions Run：[#51296753459](https://github.com/Jude-zero/Local-AI-Studio/actions/runs/51296275570)
+- Artifact ID：`17647376447`（预计保留至 2027-03-23）
+- Portable ZIP SHA-256：`5d2cf4642611da2a11a425f8724427b1c9b9c168f1b5ec3dc1d24d2abda0a89e`
+
+
+注意：脱敏属于 best-effort，不保证识别所有秘密格式；历史报告默认开启，用户可自行关闭。CI 的自动化通过不代表 GUI、UAC、真实剪贴板和真实进程树场景已经人工通过。
 
 ## 1. 版本目标与原则
 

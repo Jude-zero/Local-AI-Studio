@@ -2,17 +2,31 @@
 
 > 给后续接手本项目的 Codex：开始工作前先完整阅读本文、`README.md`、`.gitignore`、`LocalAIStudio.py` 和 `Start-LocalAIStudio.vbs`。请以仓库当前代码为准，不要依赖聊天记录中的猜测。
 
-## 下一版本：v1.0.10（请同步后立即开始开发）
+## 下一版本：v1.0.10（当前正在独立分支开发）
 
 - **版本计划：** [RELEASE_PLAN_v1.0.10.md](RELEASE_PLAN_v1.0.10.md)
-- **状态：** 已规划，等待 Codex 同步后立即开发。
+- **状态：** 已开始开发；请先查看 `RELEASE_PLAN_v1.0.10.md` 的 2026-12-23 进度，不要重复实施已完成项目。
 - **开发分支：** `maintenance/v1.0.10`
-- **开发要求：** 先阅读版本计划，再从最新 `main` 建立独立分支；按计划的优先级、验收标准和交付要求执行。
+- **开发要求：** 继续在 `maintenance/v1.0.10` 上工作；以该分支最新代码为准，先检查 CI 和已提交改动。
 - **最高优先级：** 修复任务中心与历史报告的剪贴板复制，并完成真实记事本粘贴验收；加强历史报告敏感信息保护。
 - **边界：** 不修改或删除 v1.0.9 Release；不将用户数据提交到仓库或 Portable ZIP；未经 Jude 明确批准，不合并到 `main`、不发布 Release、不修改仓库可见性。
 
 `RELEASE_PLAN_v1.0.10.md` 是下一版本的范围与验收标准；本文保留项目背景、已确认问题和交接约束。Codex 同步到仓库后请直接开始开发，不需要等待用户再次重复计划。
 
+
+## 2026-12-23 当前接手状态
+
+Jude 已明确要求：先把 v1.0.10 全部开发完成，再由 Jude 从仓库下载 Portable ZIP，最后集中进行本机人工测试。不要要求 Jude 在开发中途反复测试，也不要把 CI 自动化通过描述成真实 Windows 桌面验收通过。
+
+- 当前分支：`maintenance/v1.0.10`
+- 当前 PR：[#1](https://github.com/Jude-zero/Local-AI-Studio/pull/1)，Draft，目标 `main`。
+- 开发进度和完整验收范围以 `RELEASE_PLAN_v1.0.10.md` 的 2026-12-23 进度段为准。
+- 已加入 Windows Actions 自动化测试与 Portable ZIP 工件构建；工件保留期需确保足够长，交付时提供直接 Actions 工件下载入口。
+- 便携版必须通过白名单打包；绝不包含 `Local-AI-Studio-Data/config.json`、历史报告、项目、素材、输出或日志。
+- 不合并 main、不创建正式 Release、不修改仓库可见性，除非 Jude 在人工验收后明确批准。
+- 开发侧最终提交 `589b307649c9c70cf37c57a3490998a5cd81979f` 的 Windows CI 已通过；Portable ZIP 已检查完整性、白名单清单和 SHA-256。
+- 最近一次已验证 Portable 工件：Actions Run `51296753459`，Artifact ID `17647376447`，SHA-256 `5d2cf4642611da2a11a425f8724427b1c9b9c168f1b5ec3dc1d24d2abda0a89e`，预计保留至 2027-03-23。
+- 后续不要重复已完成开发；重点是检查最终文档提交的 CI，然后等待 Jude 统一完成 `MANUAL_ACCEPTANCE_v1.0.10.md` 中的本机人工验收。
 
 ## 当前状态
 
