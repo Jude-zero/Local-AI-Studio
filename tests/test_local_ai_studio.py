@@ -104,7 +104,7 @@ class RedactionTests(unittest.TestCase):
         self.assertIn("west", result)
 
     def test_private_key_body_is_hidden(self):
-        result = self.redact("-----BEGIN PRIVATE KEY-----\\nprivate-material\\n-----END PRIVATE KEY-----")
+        result = self.redact("-----BEGIN PRIVATE KEY-----\nprivate-material\n-----END PRIVATE KEY-----")
         self.assertNotIn("private-material", result)
         self.assertIn("<已隐藏>", result)
 
