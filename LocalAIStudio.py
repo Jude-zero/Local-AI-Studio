@@ -24,12 +24,110 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 APP_NAME = "Local AI Studio"
-APP_VERSION = "1.0.9"
+APP_VERSION = "1.0.11"
 DONE_PREFIX = "__LOCALAI_DONE__|"
 ERROR_PREFIX = "__LOCALAI_ERROR__|"
 PROMPT_PREFIX = "__LOCALAI_PROMPT__|"
 READY_PREFIX = "__LOCALAI_READY__"
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def protocol_tokens(nonce: str) -> dict:
+    """Build per-session protocol markers that ordinary command output cannot predict."""
+    return {
+        "done": f"__LOCALAI_{nonce}_DONE__|",
+        "error": f"__LOCALAI_{nonce}_ERROR__|",
+        "prompt": f"__LOCALAI_{nonce}_PROMPT__|",
+        "ready": f"__LOCALAI_{nonce}_READY__",
+    }
+
+
+def set_system_clipboard_text(text: str) -> None:
+    """Write Unicode text to the Windows clipboard and verify the stored value.
+
+    Uses the native Win32 clipboard API instead of Tk's delayed clipboard
+    ownership, which can report success before another application can paste.
+    """
+    if not isinstance(text, str):
+        raise TypeError("剪贴板内容必须是文本。")
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    GMEM_MOVEABLE = 0x0002
+    CF_UNICODETEXT = 13
+
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_int
+    user32.EmptyClipboard.restype = ctypes.c_int
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    user32.GetClipboardData.argtypes = [ctypes.c_uint]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.restype = ctypes.c_int
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = ctypes.c_int
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
+
+    normalized_text = text.replace("\r\n", "\n").replace("\n", "\r\n")
+    payload = (normalized_text + "\0").encode("utf-16le")
+    memory = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(payload))
+    if not memory:
+        raise OSError("无法为剪贴板分配内存。")
+
+    transferred = False
+    opened = False
+    try:
+        pointer = kernel32.GlobalLock(memory)
+        if not pointer:
+            raise OSError("无法锁定剪贴板内存。")
+        try:
+            ctypes.memmove(pointer, payload, len(payload))
+        finally:
+            kernel32.GlobalUnlock(memory)
+
+        for attempt in range(10):
+            if user32.OpenClipboard(None):
+                opened = True
+                break
+            if attempt < 9:
+                time.sleep(0.05)
+        if not opened:
+            raise OSError("无法打开 Windows 剪贴板，可能正被其他程序占用。")
+
+        if not user32.EmptyClipboard():
+            raise OSError("无法清空 Windows 剪贴板。")
+        if not user32.SetClipboardData(CF_UNICODETEXT, memory):
+            raise OSError("Windows 拒绝写入剪贴板数据。")
+        transferred = True
+    finally:
+        if opened:
+            user32.CloseClipboard()
+        if not transferred:
+            kernel32.GlobalFree(memory)
+
+    # Reopen and read back the OS-owned clipboard data before reporting success.
+    if not user32.OpenClipboard(None):
+        raise OSError("剪贴板已写入，但无法重新打开进行验证。")
+    try:
+        stored = user32.GetClipboardData(CF_UNICODETEXT)
+        if not stored:
+            raise OSError("剪贴板验证失败：未能读取文本数据。")
+        pointer = kernel32.GlobalLock(stored)
+        if not pointer:
+            raise OSError("剪贴板验证失败：无法读取文本内存。")
+        try:
+            actual = ctypes.wstring_at(pointer)
+        finally:
+            kernel32.GlobalUnlock(stored)
+        if actual != normalized_text:
+            raise OSError("剪贴板验证失败：写入内容与回读内容不一致。")
+    finally:
+        user32.CloseClipboard()
 
 
 def default_data_dir() -> Path:
@@ -62,33 +160,47 @@ def default_config() -> dict:
         "outputs_dir": str(data / "outputs"),
         "reports_dir": str(data / "reports"),
         "assets_dir": str(data / "assets"),
+        "save_history_reports": True,
     }
 
 
 def load_config() -> dict:
     cfg = default_config()
-    path = app_config_dir() / "config.json"
-    if path.exists():
-        try:
+    try:
+        path = app_config_dir() / "config.json"
+        if path.exists():
             saved = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(saved, dict):
                 cfg.update(saved)
-        except Exception:
-            pass
+            else:
+                raise ValueError("配置文件根节点必须是 JSON 对象。")
+    except Exception as exc:
+        messagebox.showwarning(
+            "配置读取失败",
+            f"无法读取本地配置，当前将使用默认设置。原配置文件不会自动删除。\n\n{exc}"
+        )
     return cfg
 
 
 def save_config(cfg: dict) -> None:
     path = app_config_dir() / "config.json"
-    path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
 
 
-def ensure_dirs(cfg: dict) -> None:
+def ensure_dirs(cfg: dict) -> list:
+    errors = []
     for key in ("data_dir", "projects_dir", "outputs_dir", "reports_dir", "assets_dir"):
+        value = str(cfg.get(key, "")).strip()
+        if not value:
+            errors.append(f"{key} 未配置目录路径。")
+            continue
         try:
-            Path(cfg[key]).mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
+            Path(value).mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            errors.append(f"{key}：{value}（{exc}）")
+    return errors
 
 
 def ps_executable() -> str:
@@ -207,6 +319,12 @@ class PowerShellSession:
         self.current_id = None
         self.current_output = []
         self.alive = False
+        self.protocol_nonce = secrets.token_hex(12)
+        self.protocol = protocol_tokens(self.protocol_nonce)
+        self.done_prefix = self.protocol["done"]
+        self.error_prefix = self.protocol["error"]
+        self.prompt_prefix = self.protocol["prompt"]
+        self.ready_prefix = self.protocol["ready"]
         self.start()
 
     def emit(self, event: dict):
@@ -216,13 +334,20 @@ class PowerShellSession:
             pass
 
     def start(self):
+        # Generate fresh protocol markers for every process start, including restarts.
+        self.protocol_nonce = secrets.token_hex(12)
+        self.protocol = protocol_tokens(self.protocol_nonce)
+        self.done_prefix = self.protocol["done"]
+        self.error_prefix = self.protocol["error"]
+        self.prompt_prefix = self.protocol["prompt"]
+        self.ready_prefix = self.protocol["ready"]
         exe = ps_executable()
         if not Path(exe).exists():
             self.emit({"type": "error", "text": "找不到 Windows PowerShell 5.1。"})
             return False
         try:
             self.proc = subprocess.Popen(
-                [exe, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded_command(BOOTSTRAP_PS)],
+                [exe, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded_command(BOOTSTRAP_PS.replace(DONE_PREFIX, self.done_prefix).replace(ERROR_PREFIX, self.error_prefix).replace(PROMPT_PREFIX, self.prompt_prefix).replace(READY_PREFIX, self.ready_prefix))],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -261,15 +386,36 @@ class PowerShellSession:
         else:
             self._write_line("INPUT|" + payload)
 
+    @staticmethod
+    def _terminate_process_tree(proc):
+        """Stop this session process and its descendants without touching unrelated processes."""
+        if not proc or proc.poll() is not None:
+            return
+        if os.name == "nt":
+            try:
+                result = subprocess.run(
+                    ["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
+                    capture_output=True, text=True, encoding="utf-8",
+                    errors="replace", timeout=10, creationflags=CREATE_NO_WINDOW
+                )
+                if result.returncode == 0:
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    return
+            except Exception:
+                pass
+        try:
+            proc.kill()
+            proc.wait(timeout=3)
+        except Exception:
+            pass
+
     def stop_and_restart(self):
         old = self.proc
         self.alive = False
-        try:
-            if old and old.poll() is None:
-                old.kill()
-                old.wait(timeout=3)
-        except Exception:
-            pass
+        self._terminate_process_tree(old)
         self.emit({"type": "reset", "text": "当前命令已停止，会话已重启；此前变量和目录状态已清空。"})
         self.start()
 
@@ -280,7 +426,7 @@ class PowerShellSession:
                     self._write_line("QUIT")
                 except Exception:
                     pass
-                self.proc.terminate()
+                self._terminate_process_tree(self.proc)
         except Exception:
             pass
         self.alive = False
@@ -321,9 +467,9 @@ class PowerShellSession:
 
             # PowerShell errors are emitted as an explicit UTF-8 protocol line,
             # avoiding the lossy/variable CLIXML stderr transport.
-            if line.startswith(ERROR_PREFIX):
+            if line.startswith(self.error_prefix):
                 try:
-                    message = base64.b64decode(line[len(ERROR_PREFIX):], validate=True).decode("utf-8", "replace")
+                    message = base64.b64decode(line[len(self.error_prefix):], validate=True).decode("utf-8", "replace")
                 except Exception:
                     message = "无法解码 PowerShell 错误信息。"
                 display = "[错误] " + message
@@ -356,10 +502,10 @@ class PowerShellSession:
                 clixml_pending = True
                 return
 
-            if line == READY_PREFIX:
+            if line == self.ready_prefix:
                 self.emit({"type": "ready"})
                 return
-            if line.startswith(PROMPT_PREFIX):
+            if line.startswith(self.prompt_prefix):
                 parts = line.split("|", 2)
                 prompt = ""
                 secure = False
@@ -370,7 +516,7 @@ class PowerShellSession:
                     pass
                 self.emit({"type": "prompt", "prompt": prompt, "secure": secure, "mode": "readhost"})
                 return
-            if line.startswith(DONE_PREFIX):
+            if line.startswith(self.done_prefix):
                 parts = line.split("|", 2)
                 task_id = parts[1] if len(parts) > 1 else ""
                 try:
@@ -390,7 +536,7 @@ class PowerShellSession:
                 if char == "":
                     break
                 buffer += char
-                if not native_prompt_shown and not buffer.startswith(PROMPT_PREFIX):
+                if not native_prompt_shown and not buffer.startswith(self.prompt_prefix):
                     if re.search(r"(?i)(\[Y\].*yes|\(Y/N\)|\[Y/N\]|are you sure|do you want to continue|continue\?\s*$|proceed\?\s*$)", buffer):
                         native_prompt_shown = True
                         self.emit({"type": "prompt", "prompt": buffer[-180:].strip(), "secure": False, "mode": "native"})
@@ -528,7 +674,9 @@ class LocalAIStudio(tk.Tk):
         self.minsize(1000, 680)
         self.configure(bg="#f3f5f7")
         self.cfg = load_config()
-        ensure_dirs(self.cfg)
+        directory_errors = ensure_dirs(self.cfg)
+        if directory_errors:
+            messagebox.showwarning("数据目录不可用", "部分数据目录无法创建或访问：\\n\\n" + "\\n".join(directory_errors))
         self.normal_session = None
         self.admin_session = None
         self.active_session = "normal"
@@ -583,7 +731,7 @@ class LocalAIStudio(tk.Tk):
         tk.Label(side, text="LOCAL AI", bg="#ffffff", fg="#152536", font=("Microsoft YaHei UI", 21, "bold")).pack(anchor="w", padx=22, pady=(28, 0))
         tk.Label(side, text="STUDIO", bg="#ffffff", fg="#16a99a", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", padx=24, pady=(0, 4))
         tk.Label(side, text="ChatGPT 本地执行终端", bg="#ffffff", fg="#7a8492", font=("Microsoft YaHei UI", 9)).pack(anchor="w", padx=24, pady=(0, 28))
-        navs = [("overview", "检查总览"), ("task", "任务中心"), ("history", "历史报告"), ("settings", "设置"), ("help", "使用说明")]
+        navs = [("overview", "检查总览"), ("task", "任务中心"), ("history", "历史记录"), ("settings", "设置"), ("help", "使用说明")]
         for key, label in navs:
             btn = ttk.Button(side, text=label, style="Nav.TButton", command=lambda k=key: self.show_page(k))
             btn.pack(fill="x", padx=12, pady=4)
@@ -650,7 +798,7 @@ class LocalAIStudio(tk.Tk):
         tk.Label(f, text="项目文件夹", bg="#f3f5f7", fg="#263445", font=("Microsoft YaHei UI", 13, "bold")).pack(anchor="w", pady=(12, 8))
         self.folder_rows = tk.Frame(f, bg="#ffffff", padx=16, pady=10)
         self.folder_rows.pack(fill="x")
-        for idx, (key, label) in enumerate((("projects_dir", "项目文件夹"), ("outputs_dir", "输出文件夹"), ("reports_dir", "报告文件夹"), ("assets_dir", "素材文件夹"))):
+        for idx, (key, label) in enumerate((("projects_dir", "项目文件夹"), ("outputs_dir", "输出文件夹"), ("reports_dir", "记录文件夹"), ("assets_dir", "素材文件夹"))):
             row = tk.Frame(self.folder_rows, bg="#ffffff")
             row.pack(fill="x", pady=7)
             tk.Label(row, text=label, bg="#ffffff", width=14, anchor="w", font=("Microsoft YaHei UI", 9, "bold")).pack(side="left")
@@ -772,27 +920,57 @@ class LocalAIStudio(tk.Tk):
 
         output_actions = tk.Frame(right, bg="#ffffff")
         output_actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-        ttk.Button(output_actions, text="复制结果", command=self.copy_result).pack(side="left")
-        self.stop_button = ttk.Button(
-            output_actions, text="停止并重启会话", style="Danger.TButton", command=self.stop_session
-        )
-        self.stop_button.pack(side="left", padx=8)
-        self.task_status = tk.Label(output_actions, text="就绪", bg="#ffffff", fg="#718096")
+        # Keep status above the four essential actions; selection copy is automatic.
+        status_row = tk.Frame(output_actions, bg="#ffffff")
+        status_row.pack(fill="x", pady=(0, 5))
+        self.task_status = tk.Label(status_row, text="就绪", bg="#ffffff", fg="#718096")
         self.task_status.pack(side="right")
 
+        action_row = tk.Frame(output_actions, bg="#ffffff")
+        action_row.pack(fill="x")
+        for column, weight in enumerate((6, 6, 4, 7)):
+            action_row.grid_columnconfigure(column, weight=weight, uniform="output_actions")
+        ttk.Button(action_row, text="复制本次结果", command=self.copy_current_result).grid(
+            row=0, column=0, sticky="ew", padx=(0, 3)
+        )
+        ttk.Button(action_row, text="复制全部输出", command=self.copy_result).grid(
+            row=0, column=1, sticky="ew", padx=3
+        )
+        ttk.Button(action_row, text="清空输出", command=self.clear_output).grid(
+            row=0, column=2, sticky="ew", padx=3
+        )
+        self.stop_button = ttk.Button(
+            action_row, text="停止并重启会话", style="Danger.TButton", command=self.stop_session
+        )
+        self.stop_button.grid(row=0, column=3, sticky="ew", padx=(3, 0))
+
+        # Output is read-only: selection copies, keyboard copy works, and right-click is untouched.
+        self.output_text.bind("<ButtonRelease-1>", self._output_selection_released, add="+")
+        self.output_text.bind("<Control-c>", self._copy_output_shortcut)
+        self.output_text.bind("<Control-C>", self._copy_output_shortcut)
+        self.output_text.bind("<Control-a>", self._select_all_output)
+        self.output_text.bind("<Control-A>", self._select_all_output)
+        # Input keeps terminal-style paste behavior and explicit selection copy.
+        self.input_text.bind("<Control-c>", self._copy_input_shortcut)
+        self.input_text.bind("<Control-C>", self._copy_input_shortcut)
+        self.input_text.bind("<Control-a>", self._select_all_input)
+        self.input_text.bind("<Control-A>", self._select_all_input)
+
         tk.Label(
-            f, text="粘贴按钮 / 右键 / Ctrl+V 粘贴 · Enter 执行 · Shift+Enter 换行",
+            f, text="输入区：鼠标右键粘贴；输出区：鼠标左键拖选后自动复制",
             bg="#f3f5f7", fg="#7b8794", font=("Microsoft YaHei UI", 9)
         ).pack(anchor="w", pady=(10, 0))
 
     def _build_history(self):
         f = self._page("history")
-        self._header(f, "历史报告", "查看执行记录，复制结果或打开报告文件夹。")
+        self._header(f, "历史记录", "查看历史执行记录，复制内容或打开记录文件夹。")
         bar = tk.Frame(f, bg="#f3f5f7")
         bar.pack(fill="x", pady=(0, 12))
-        ttk.Button(bar, text="刷新报告", style="Accent.TButton", command=self.refresh_history).pack(side="left")
-        ttk.Button(bar, text="打开报告文件夹", command=lambda: self.open_folder("reports_dir")).pack(side="left", padx=8)
-        ttk.Button(bar, text="复制选中报告", command=self.copy_selected_report).pack(side="left")
+        ttk.Button(bar, text="刷新记录", style="Accent.TButton", command=self.refresh_history).pack(side="left")
+        ttk.Button(bar, text="打开记录文件夹", command=lambda: self.open_folder("reports_dir")).pack(side="left", padx=8)
+        ttk.Button(bar, text="复制选中记录", command=self.copy_selected_report).pack(side="left")
+        self.save_reports_var = tk.BooleanVar(value=self.cfg.get("save_history_reports", True))
+        ttk.Checkbutton(bar, text="保存执行历史", variable=self.save_reports_var, command=self._toggle_history_saving).pack(side="right")
         cols = ("time", "session", "command", "status")
         self.history_tree = ttk.Treeview(f, columns=cols, show="headings", selectmode="browse")
         self.history_tree.heading("time", text="时间")
@@ -817,7 +995,7 @@ class LocalAIStudio(tk.Tk):
             ("comfy_url", "ComfyUI API 地址", "text"),
             ("projects_dir", "项目文件夹", "dir"),
             ("outputs_dir", "输出文件夹", "dir"),
-            ("reports_dir", "报告文件夹", "dir"),
+            ("reports_dir", "记录文件夹", "dir"),
             ("assets_dir", "素材文件夹", "dir"),
         ]
         panel = tk.Frame(f, bg="#ffffff", padx=20, pady=20)
@@ -852,7 +1030,7 @@ class LocalAIStudio(tk.Tk):
             "点击“停止并重启会话”会中断当前命令，并重启会话；变量和目录状态会丢失。\n\n"
             "交互输入\n"
             "脚本执行到 Read-Host 时，下方会出现输入框。输入后按 Enter 或点击发送继续执行。\n"
-            "Read-Host -AsSecureString 的输入会隐藏显示；交互输入不会写入历史报告。\n\n"
+            "Read-Host -AsSecureString 的输入会隐藏显示；交互输入不会写入历史记录。\n\n"
             "管理员权限\n"
             "点击“获取管理员权限”，在 Windows UAC 窗口确认后即可切换到管理员终端。\n"
             "普通和管理员终端是两个独立会话，变量和工作目录互不共享。\n\n"
@@ -876,12 +1054,21 @@ class LocalAIStudio(tk.Tk):
             self.settings_vars[key].set(path)
 
     def save_settings(self):
+        candidate = dict(self.cfg)
         for key, var in self.settings_vars.items():
-            self.cfg[key] = var.get().strip()
-        data_parent = Path(self.cfg.get("projects_dir") or default_data_dir()).parent
-        self.cfg["data_dir"] = str(data_parent)
-        ensure_dirs(self.cfg)
-        save_config(self.cfg)
+            candidate[key] = var.get().strip()
+        data_parent = Path(candidate.get("projects_dir") or default_data_dir()).parent
+        candidate["data_dir"] = str(data_parent)
+        directory_errors = ensure_dirs(candidate)
+        if directory_errors:
+            messagebox.showerror("目录设置无效", "以下目录无法创建或访问，请检查路径和权限：\n\n" + "\n".join(directory_errors))
+            return
+        try:
+            save_config(candidate)
+        except Exception as exc:
+            messagebox.showerror("设置保存失败", f"无法写入配置文件：{exc}")
+            return
+        self.cfg = candidate
         for key in ("projects_dir", "outputs_dir", "reports_dir", "assets_dir"):
             label = getattr(self, f"folder_label_{key}", None)
             if label:
@@ -891,18 +1078,26 @@ class LocalAIStudio(tk.Tk):
     def reset_settings(self):
         if not messagebox.askyesno("恢复默认路径", "确定恢复默认软件路径和目录吗？"):
             return
-        self.cfg = default_config()
-        ensure_dirs(self.cfg)
-        save_config(self.cfg)
+        candidate = default_config()
+        directory_errors = ensure_dirs(candidate)
+        if directory_errors:
+            messagebox.showerror("默认目录不可用", "无法创建默认目录：\n\n" + "\n".join(directory_errors))
+            return
+        try:
+            save_config(candidate)
+        except Exception as exc:
+            messagebox.showerror("设置保存失败", f"无法写入配置文件：{exc}")
+            return
+        self.cfg = candidate
         self._load_settings_fields()
 
     def open_folder(self, key):
-        path = Path(self.cfg.get(key, ""))
-        path.mkdir(parents=True, exist_ok=True)
         try:
+            path = Path(self.cfg.get(key, ""))
+            path.mkdir(parents=True, exist_ok=True)
             os.startfile(str(path))
         except Exception as exc:
-            messagebox.showerror("无法打开文件夹", str(exc))
+            messagebox.showerror("无法打开文件夹", f"目录不可用：{exc}")
 
     def refresh_environment(self):
         for _key, (_card, detail) in self.env_cards.items():
@@ -991,17 +1186,20 @@ class LocalAIStudio(tk.Tk):
         threading.Thread(target=self._start_admin_listener, daemon=True).start()
 
     def _start_admin_listener(self):
-        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind(("127.0.0.1", 0))
-        server.listen(1)
-        server.settimeout(65)
-        host, port = server.getsockname()
-        token = secrets.token_urlsafe(32)
-        self.admin_listener = server
-        script = str(Path(__file__).resolve())
-        params = f'"{script}" --elevated-helper --host 127.0.0.1 --port {port} --token "{token}"'
+        server = None
+        client = None
+        connected = False
         try:
+            server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            server.settimeout(65)
+            host, port = server.getsockname()
+            token = secrets.token_urlsafe(32)
+            self.admin_listener = server
+            script = str(Path(__file__).resolve())
+            params = '"' + script + '" --elevated-helper --host 127.0.0.1 --port ' + str(port) + ' --token "' + token + '"'
             shell32 = ctypes.windll.shell32
             shell32.ShellExecuteW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_int]
             shell32.ShellExecuteW.restype = ctypes.c_void_p
@@ -1019,14 +1217,21 @@ class LocalAIStudio(tk.Tk):
                 raise RuntimeError("管理员会话身份验证失败。")
             client.sendall((json.dumps({"ok": True}) + "\n").encode("utf-8"))
             client.settimeout(None)
+            connected = True
             self.after(0, lambda: self._admin_connected(client, reader))
         except Exception as exc:
             self.after(0, lambda e=str(exc): self._admin_failed(e))
         finally:
-            try:
-                server.close()
-            except Exception:
-                pass
+            if server:
+                try:
+                    server.close()
+                except Exception:
+                    pass
+            if client and not connected:
+                try:
+                    client.close()
+                except Exception:
+                    pass
             self.admin_listener = None
 
     def _admin_connected(self, client, reader):
@@ -1142,6 +1347,8 @@ class LocalAIStudio(tk.Tk):
         self._append_output(f"\n[执行{label}，耗时 {elapsed:.2f}s]\n")
 
     def _save_report(self, task):
+        if not self.cfg.get("save_history_reports", True):
+            return
         try:
             report_dir = Path(self.cfg["reports_dir"])
             report_dir.mkdir(parents=True, exist_ok=True)
@@ -1157,12 +1364,36 @@ class LocalAIStudio(tk.Tk):
 
     @staticmethod
     def _redact(text):
-        patterns = [
-            r"(?i)(password|passwd|token|api[_-]?key|secret)\s*([:=])\s*(['\"]?)[^\s'\"]+",
-        ]
-        result = text
-        for pattern in patterns:
-            result = re.sub(pattern, lambda m: f"{m.group(1)}{m.group(2)}<已隐藏>", result)
+        """Best-effort redaction for common credential formats before report storage."""
+        result = str(text or "")
+        result = re.sub(
+            r"(-----BEGIN [A-Z ]*PRIVATE KEY-----).*?(-----END [A-Z ]*PRIVATE KEY-----)",
+            r"\1<已隐藏>\2", result, flags=re.DOTALL
+        )
+        result = re.sub(
+            r"(?i)(\bAuthorization\s*:\s*)(Bearer|Basic|Token)\s+[^\s,;]+",
+            lambda match: match.group(1) + match.group(2) + " <已隐藏>", result
+        )
+        result = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*", "Bearer <已隐藏>", result)
+
+        def redact_assignment(match):
+            key, separator, double_value, single_value, plain_value = match.groups()
+            if double_value is not None:
+                value = '"<已隐藏>"'
+            elif single_value is not None:
+                value = "'<已隐藏>'"
+            else:
+                value = "<已隐藏>"
+            return key + separator + value
+
+        result = re.sub(
+            r"""(?i)["']?\b(password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|secret|client[_-]?secret)\b["']?(\s*[:=]\s*)(?:"([^"]*)"|'([^']*)'|([^\s,;&}]+))""",
+            redact_assignment, result
+        )
+        result = re.sub(
+            r"""(?i)(--(?:password|passwd|pwd|token|api[-_]?key|secret|authorization)(?:=|\s+))(?:"[^"]*"|'[^']*'|[^\s]+)""",
+            r"\1<已隐藏>", result
+        )
         return result
 
     def _show_prompt(self, prompt, secure=False, mode="readhost"):
@@ -1208,17 +1439,83 @@ class LocalAIStudio(tk.Tk):
     def _append_output(self, text):
         self.output_text.configure(state="normal")
         self.output_text.insert("end", text)
+        try:
+            char_count = self.output_text.count("1.0", "end-1c", "chars")[0]
+            if char_count > 250000:
+                excess = char_count - 200000
+                self.output_text.delete("1.0", f"1.0 + {excess} chars")
+                self.output_text.insert("1.0", "[较早的屏幕输出已裁剪；历史记录（如已启用）保留完整任务记录。]\n")
+        except (tk.TclError, TypeError, IndexError):
+            pass
         self.output_text.see("end")
         self.output_text.configure(state="disabled")
 
+    def copy_current_result(self):
+        text = "\n".join(self.current_output) if self.current_task else self.last_result
+        if not text:
+            messagebox.showinfo("暂无结果", "当前没有可复制的本次任务结果。")
+            return
+        try:
+            set_system_clipboard_text(text)
+            self.task_status.configure(text="本次结果已复制并验证", fg="#159b79")
+        except Exception as exc:
+            self.task_status.configure(text="复制失败", fg="#b54747")
+            messagebox.showerror("复制失败", f"无法可靠写入系统剪贴板：{exc}")
+
+    def _copy_selection(self, widget, silent=False):
+        try:
+            selection = widget.tag_ranges("sel")
+            if not selection:
+                return False
+            text = widget.get(selection[0], selection[1])
+            if not text:
+                return False
+            set_system_clipboard_text(text)
+            if not silent:
+                self.task_status.configure(text="选中内容已复制并验证", fg="#159b79")
+            return True
+        except Exception as exc:
+            if not silent:
+                self.task_status.configure(text="复制失败", fg="#b54747")
+                messagebox.showerror("复制失败", f"无法可靠写入系统剪贴板：{exc}")
+            return False
+
+    def _output_selection_released(self, _event=None):
+        # Let Tk finish updating the selection before copying it.
+        try:
+            self.after_idle(lambda: self._copy_selection(self.output_text, silent=True))
+        except tk.TclError:
+            pass
+
+    def _copy_output_shortcut(self, _event=None):
+        self._copy_selection(self.output_text)
+        return "break"
+
+    def _copy_input_shortcut(self, _event=None):
+        self._copy_selection(self.input_text)
+        return "break"
+
+    def _select_all_output(self, _event=None):
+        self.output_text.tag_add("sel", "1.0", "end-1c")
+        return "break"
+
+    def _select_all_input(self, _event=None):
+        self.input_text.tag_add("sel", "1.0", "end-1c")
+        return "break"
+
+    def copy_output_line(self):
+        if not self._copy_selection(self.output_text):
+            messagebox.showinfo("没有选中内容", "请先在输出区域拖动鼠标选中需要复制的文本或单行。")
+
     def copy_result(self):
-        if self.current_task:
-            text = "\n".join(self.current_output)
-        else:
-            text = self.last_result
-        self.clipboard_clear()
-        self.clipboard_append(text)
-        self.task_status.configure(text="结果已复制", fg="#159b79")
+        # Copy the complete text currently visible in the output panel.
+        text = self.output_text.get("1.0", "end-1c")
+        try:
+            set_system_clipboard_text(text)
+            self.task_status.configure(text="结果已复制并验证", fg="#159b79")
+        except Exception as exc:
+            self.task_status.configure(text="复制失败", fg="#b54747")
+            messagebox.showerror("复制失败", f"无法可靠写入系统剪贴板：{exc}")
 
     def clear_output(self):
         if self.current_task:
@@ -1299,6 +1596,19 @@ class LocalAIStudio(tk.Tk):
             pass
         return "break"
 
+    def _toggle_history_saving(self):
+        enabled = bool(self.save_reports_var.get())
+        previous = bool(self.cfg.get("save_history_reports", True))
+        self.cfg["save_history_reports"] = enabled
+        try:
+            save_config(self.cfg)
+            state = "已开启" if enabled else "已关闭"
+            messagebox.showinfo("历史记录设置", f"执行历史保存{state}。已有记录不会被删除。")
+        except Exception as exc:
+            self.cfg["save_history_reports"] = previous
+            self.save_reports_var.set(previous)
+            messagebox.showerror("设置保存失败", f"无法保存历史记录设置：{exc}")
+
     def refresh_history(self):
         for item in self.history_tree.get_children():
             self.history_tree.delete(item)
@@ -1322,7 +1632,7 @@ class LocalAIStudio(tk.Tk):
     def copy_selected_report(self):
         selected = self.history_tree.selection()
         if not selected:
-            messagebox.showinfo("请选择报告", "请先选择一条历史报告。")
+            messagebox.showinfo("请选择记录", "请先选择一条历史记录。")
             return
         path = self.history_map.get(selected[0])
         if not path:
@@ -1330,8 +1640,8 @@ class LocalAIStudio(tk.Tk):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             text = f"命令：\n{data.get('command','')}\n\n执行结果：\n{data.get('output','')}\n\n状态：{data.get('status')}，退出码：{data.get('exit_code')}"
-            self.clipboard_clear(); self.clipboard_append(text)
-            messagebox.showinfo("已复制", "报告内容已复制到剪贴板。")
+            set_system_clipboard_text(text)
+            messagebox.showinfo("已复制", "报告内容已写入并验证系统剪贴板。")
         except Exception as exc:
             messagebox.showerror("读取失败", str(exc))
 
@@ -1349,6 +1659,9 @@ class LocalAIStudio(tk.Tk):
 
 
 def main():
+    if sys.version_info < (3, 10):
+        messagebox.showerror("Python 版本不受支持", f"当前 Python 版本为 {sys.version.split()[0]}。请安装 Python 3.10 或更高版本后重试。")
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "--elevated-helper":
         args = {}
         tail = sys.argv[2:]
