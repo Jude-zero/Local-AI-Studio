@@ -920,21 +920,30 @@ class LocalAIStudio(tk.Tk):
 
         output_actions = tk.Frame(right, bg="#ffffff")
         output_actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-        copy_row = tk.Frame(output_actions, bg="#ffffff")
-        copy_row.pack(fill="x")
-        ttk.Button(copy_row, text="复制本次结果", command=self.copy_current_result).pack(side="left")
-        ttk.Button(copy_row, text="复制全部输出", command=self.copy_result).pack(side="left", padx=(8, 0))
+        # Keep all five output actions on one compact, equal-width row.
         action_row = tk.Frame(output_actions, bg="#ffffff")
-        action_row.pack(fill="x", pady=(8, 0))
-        ttk.Button(action_row, text="复制选中内容", command=self.copy_output_line).pack(side="left")
-        ttk.Button(action_row, text="清空输出", command=self.clear_output).pack(side="left", padx=(8, 0))
-        control_row = tk.Frame(output_actions, bg="#ffffff")
-        control_row.pack(fill="x", pady=(8, 0))
-        self.stop_button = ttk.Button(
-            control_row, text="停止并重启会话", style="Danger.TButton", command=self.stop_session
+        action_row.pack(fill="x")
+        for column in range(5):
+            action_row.grid_columnconfigure(column, weight=1, uniform="output_actions")
+        ttk.Button(action_row, text="复制本次结果", command=self.copy_current_result).grid(
+            row=0, column=0, sticky="ew", padx=(0, 3)
         )
-        self.stop_button.pack(side="left")
-        self.task_status = tk.Label(control_row, text="就绪", bg="#ffffff", fg="#718096")
+        ttk.Button(action_row, text="复制全部输出", command=self.copy_result).grid(
+            row=0, column=1, sticky="ew", padx=3
+        )
+        ttk.Button(action_row, text="复制选中内容", command=self.copy_output_line).grid(
+            row=0, column=2, sticky="ew", padx=3
+        )
+        ttk.Button(action_row, text="清空输出", command=self.clear_output).grid(
+            row=0, column=3, sticky="ew", padx=3
+        )
+        self.stop_button = ttk.Button(
+            action_row, text="停止并重启会话", style="Danger.TButton", command=self.stop_session
+        )
+        self.stop_button.grid(row=0, column=4, sticky="ew", padx=(3, 0))
+        status_row = tk.Frame(output_actions, bg="#ffffff")
+        status_row.pack(fill="x", pady=(5, 0))
+        self.task_status = tk.Label(status_row, text="就绪", bg="#ffffff", fg="#718096")
         self.task_status.pack(side="right")
 
         # Output is read-only: selection copies, keyboard copy works, and right-click is untouched.
