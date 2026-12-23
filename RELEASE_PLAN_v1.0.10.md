@@ -29,14 +29,22 @@
 - [x] 扩大 `.gitignore` 的运行数据保护范围，默认忽略整个本地数据目录，仅放行四个空目录标记文件。
 - [x] 新增集中式人工验收清单和 v1.0.10 Draft Release Notes。
 
-尚待开发/验证：
+最终交付状态（开发侧）：
 
-- [ ] 检查最终提交对应的 Windows CI 是否全部通过；若失败，先修复并重跑。
-- [ ] 检查最新 Portable ZIP 清单和 SHA-256 工件。
-- [ ] 对 VBS 启动器进行静态/运行时检查；GitHub Runner 自动化不能完全代替用户电脑上的真实启动。
-- [ ] 对 PowerShell 进程树停止、UAC、真实剪贴板、持续会话、粘贴快捷键等列出人工验收步骤；本轮不要求 Jude 中途测试，等便携版准备完成后集中验收。
-- [x] 更新 README、交付说明、已知问题与 Draft Release Notes。
-- [ ] 保留 draft PR，不合并 main、不发布 Release，直到人工验收后取得明确批准。
+- [x] 最终代码提交 `589b307649c9c70cf37c57a3490998a5cd81979f` 的 Windows GitHub Actions 全部通过：Python 编译、VBScript 启动器语法检查、自动化测试、Portable ZIP 构建与工件上传。
+- [x] Portable ZIP 已从 Actions 工件下载并检查：ZIP 完整性通过；文件清单仅含程序、README、LICENSE 和四个空数据目录标记；未发现 JSON、日志或用户运行数据。
+- [x] SHA-256 sidecar 与实际 Portable ZIP 哈希一致。
+- [x] VBScript 启动器已在 Windows Runner 上完成语法检查；用户本机实际启动仍待人工验收。
+- [x] 已建立集中式人工验收清单：`MANUAL_ACCEPTANCE_v1.0.10.md`。
+- [x] 已建立 Draft Release Notes：`RELEASE_NOTES_v1.0.10_DRAFT.md`。
+- [ ] Jude 本机人工验收：真实剪贴板粘贴、GUI、UAC、持续会话、快捷键、进程树终止、干净解压启动。
+- [ ] 人工验收通过后，等待 Jude 明确批准再合并 PR 或发布正式 Release。
+
+**Portable 构建记录**
+- GitHub Actions Run：[#51296275570](https://github.com/Jude-zero/Local-AI-Studio/actions/runs/51296275570)
+- Artifact ID：`17645858277`（预计保留至 2027-03-23）
+- Portable ZIP SHA-256：`d25f4ac458a856efa73870f60bffb59782e25f256c2189258df8cb9c736d7fb2`
+
 
 注意：脱敏属于 best-effort，不保证识别所有秘密格式；历史报告默认开启，用户可自行关闭。CI 的自动化通过不代表 GUI、UAC、真实剪贴板和真实进程树场景已经人工通过。
 
