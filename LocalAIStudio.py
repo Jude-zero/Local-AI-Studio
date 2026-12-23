@@ -1255,12 +1255,32 @@ class LocalAIStudio(tk.Tk):
 
     @staticmethod
     def _redact(text):
-        patterns = [
-            r"(?i)(password|passwd|token|api[_-]?key|secret)\s*([:=])\s*(['\"]?)[^\s'\"]+",
-        ]
-        result = text
-        for pattern in patterns:
-            result = re.sub(pattern, lambda m: f"{m.group(1)}{m.group(2)}<已隐藏>", result)
+        """Best-effort redaction for common credential formats before report storage."""
+        result = str(text or "")
+        result = re.sub(
+            r"(-----BEGIN [A-Z ]*PRIVATE KEY-----).*?(-----END [A-Z ]*PRIVATE KEY-----)",
+            r"\\1<已隐藏>\\2", result, flags=re.DOTALL
+        )
+        result = re.sub(r"(?i)\\bBearer\\s+[A-Za-z0-9._~+/-]+=*", "Bearer <已隐藏>", result)
+
+        def redact_assignment(match):
+            key, separator, double_value, single_value, plain_value = match.groups()
+            if double_value is not None:
+                value = '"<已隐藏>"'
+            elif single_value is not None:
+                value = "'<已隐藏>'"
+            else:
+                value = "<已隐藏>"
+            return key + separator + value
+
+        result = re.sub(
+            r"""(?i)\\b(password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|secret|client[_-]?secret|authorization)\\b(\\s*[:=]\\s*)(?:"([^"]*)"|'([^']*)'|([^\\s,;&]+))""",
+            redact_assignment, result
+        )
+        result = re.sub(
+            r"""(?i)(--(?:password|passwd|pwd|token|api[-_]?key|secret|authorization)(?:=|\\s+))(?:"[^"]*"|'[^']*'|[^\\s]+)""",
+            r"\\1<已隐藏>", result
+        )
         return result
 
     def _show_prompt(self, prompt, secure=False, mode="readhost"):
