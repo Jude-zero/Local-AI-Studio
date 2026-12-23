@@ -32,6 +32,16 @@ READY_PREFIX = "__LOCALAI_READY__"
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+def protocol_tokens(nonce: str) -> dict:
+    """Build per-session protocol markers that ordinary command output cannot predict."""
+    return {
+        "done": f"__LOCALAI_{nonce}_DONE__|",
+        "error": f"__LOCALAI_{nonce}_ERROR__|",
+        "prompt": f"__LOCALAI_{nonce}_PROMPT__|",
+        "ready": f"__LOCALAI_{nonce}_READY__",
+    }
+
+
 def set_system_clipboard_text(text: str) -> None:
     """Write Unicode text to the Windows clipboard and verify the stored value.
 
@@ -295,6 +305,12 @@ class PowerShellSession:
         self.current_id = None
         self.current_output = []
         self.alive = False
+        self.protocol_nonce = secrets.token_hex(12)
+        self.protocol = protocol_tokens(self.protocol_nonce)
+        self.done_prefix = self.protocol["done"]
+        self.error_prefix = self.protocol["error"]
+        self.prompt_prefix = self.protocol["prompt"]
+        self.ready_prefix = self.protocol["ready"]
         self.start()
 
     def emit(self, event: dict):
@@ -310,7 +326,7 @@ class PowerShellSession:
             return False
         try:
             self.proc = subprocess.Popen(
-                [exe, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded_command(BOOTSTRAP_PS)],
+                [exe, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded_command(BOOTSTRAP_PS.replace(DONE_PREFIX, self.done_prefix).replace(ERROR_PREFIX, self.error_prefix).replace(PROMPT_PREFIX, self.prompt_prefix).replace(READY_PREFIX, self.ready_prefix))],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -430,9 +446,9 @@ class PowerShellSession:
 
             # PowerShell errors are emitted as an explicit UTF-8 protocol line,
             # avoiding the lossy/variable CLIXML stderr transport.
-            if line.startswith(ERROR_PREFIX):
+            if line.startswith(self.error_prefix):
                 try:
-                    message = base64.b64decode(line[len(ERROR_PREFIX):], validate=True).decode("utf-8", "replace")
+                    message = base64.b64decode(line[len(self.error_prefix):], validate=True).decode("utf-8", "replace")
                 except Exception:
                     message = "无法解码 PowerShell 错误信息。"
                 display = "[错误] " + message
@@ -465,10 +481,10 @@ class PowerShellSession:
                 clixml_pending = True
                 return
 
-            if line == READY_PREFIX:
+            if line == self.ready_prefix:
                 self.emit({"type": "ready"})
                 return
-            if line.startswith(PROMPT_PREFIX):
+            if line.startswith(self.prompt_prefix):
                 parts = line.split("|", 2)
                 prompt = ""
                 secure = False
@@ -479,7 +495,7 @@ class PowerShellSession:
                     pass
                 self.emit({"type": "prompt", "prompt": prompt, "secure": secure, "mode": "readhost"})
                 return
-            if line.startswith(DONE_PREFIX):
+            if line.startswith(self.done_prefix):
                 parts = line.split("|", 2)
                 task_id = parts[1] if len(parts) > 1 else ""
                 try:
@@ -499,7 +515,7 @@ class PowerShellSession:
                 if char == "":
                     break
                 buffer += char
-                if not native_prompt_shown and not buffer.startswith(PROMPT_PREFIX):
+                if not native_prompt_shown and not buffer.startswith(self.prompt_prefix):
                     if re.search(r"(?i)(\[Y\].*yes|\(Y/N\)|\[Y/N\]|are you sure|do you want to continue|continue\?\s*$|proceed\?\s*$)", buffer):
                         native_prompt_shown = True
                         self.emit({"type": "prompt", "prompt": buffer[-180:].strip(), "secure": False, "mode": "native"})
