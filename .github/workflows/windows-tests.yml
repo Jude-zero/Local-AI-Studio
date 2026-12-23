@@ -23,6 +23,18 @@ jobs:
       - name: Compile Python sources
         run: |
           python -m py_compile LocalAIStudio.py tests/test_local_ai_studio.py scripts/build_portable.py
+      - name: Validate VBScript launcher syntax
+        shell: pwsh
+        run: |
+          $tempDir = Join-Path $env:TEMP "LocalAIStudio-LauncherSyntax"
+          New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
+          New-Item -ItemType File -Force -Path (Join-Path $tempDir "LocalAIStudio.py") | Out-Null
+          $source = Get-Content "Start-LocalAIStudio.vbs" -Raw
+          $source = $source.Replace("shell.Run command, 0, False", "WScript.Quit 0")
+          $scriptPath = Join-Path $tempDir "Start-LocalAIStudio.vbs"
+          [System.IO.File]::WriteAllText($scriptPath, $source, [System.Text.Encoding]::Unicode)
+          & cscript.exe //nologo $scriptPath
+          if ($LASTEXITCODE -ne 0) { throw "VBScript launcher syntax validation failed." }
       - name: Run automated tests
         run: |
           python -m unittest discover -s tests -v
