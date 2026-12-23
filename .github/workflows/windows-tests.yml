@@ -1,0 +1,40 @@
+name: Windows tests and Portable build
+
+on:
+  push:
+    branches: [main, "maintenance/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile Python sources
+        run: |
+          python -m py_compile LocalAIStudio.py tests/test_local_ai_studio.py scripts/build_portable.py
+      - name: Run automated tests
+        run: |
+          python -m unittest discover -s tests -v
+      - name: Build Portable ZIP
+        run: |
+          python scripts/build_portable.py
+      - name: Upload Portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: Local-AI-Studio-v1.0.10-portable
+          path: |
+            dist/Local-AI-Studio-v1.0.10-portable.zip
+            dist/Local-AI-Studio-v1.0.10-portable.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
