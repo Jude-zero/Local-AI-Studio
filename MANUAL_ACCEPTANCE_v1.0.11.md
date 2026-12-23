@@ -3,7 +3,7 @@
 > Download only after reviewing the successful v1.0.11 Actions run. Keep this test to one consolidated manual pass.
 
 ## 1. Download and verify
-- [ ] Open [successful Windows CI run](https://github.com/Jude-zero/Local-AI-Studio/actions/runs/51305778272).
+- [ ] Open [successful Windows CI run](https://github.com/Jude-zero/Local-AI-Studio/actions/runs/51317637612).
 - [ ] Download artifact `Local-AI-Studio-v1.0.11-portable`.
 - [ ] Extract the outer artifact ZIP; locate the inner Portable ZIP and its `.sha256` sidecar.
 - [ ] Verify inner Portable ZIP SHA-256 equals:
