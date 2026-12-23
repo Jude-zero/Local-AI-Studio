@@ -32,6 +32,93 @@ READY_PREFIX = "__LOCALAI_READY__"
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+def set_system_clipboard_text(text: str) -> None:
+    """Write Unicode text to the Windows clipboard and verify the stored value.
+
+    Uses the native Win32 clipboard API instead of Tk's delayed clipboard
+    ownership, which can report success before another application can paste.
+    """
+    if not isinstance(text, str):
+        raise TypeError("剪贴板内容必须是文本。")
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    GMEM_MOVEABLE = 0x0002
+    CF_UNICODETEXT = 13
+
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_int
+    user32.EmptyClipboard.restype = ctypes.c_int
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    user32.GetClipboardData.argtypes = [ctypes.c_uint]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.restype = ctypes.c_int
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = ctypes.c_int
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
+
+    payload = (text + "\0").encode("utf-16le")
+    memory = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(payload))
+    if not memory:
+        raise OSError("无法为剪贴板分配内存。")
+
+    transferred = False
+    opened = False
+    try:
+        pointer = kernel32.GlobalLock(memory)
+        if not pointer:
+            raise OSError("无法锁定剪贴板内存。")
+        try:
+            ctypes.memmove(pointer, payload, len(payload))
+        finally:
+            kernel32.GlobalUnlock(memory)
+
+        for attempt in range(10):
+            if user32.OpenClipboard(None):
+                opened = True
+                break
+            if attempt < 9:
+                time.sleep(0.05)
+        if not opened:
+            raise OSError("无法打开 Windows 剪贴板，可能正被其他程序占用。")
+
+        if not user32.EmptyClipboard():
+            raise OSError("无法清空 Windows 剪贴板。")
+        if not user32.SetClipboardData(CF_UNICODETEXT, memory):
+            raise OSError("Windows 拒绝写入剪贴板数据。")
+        transferred = True
+    finally:
+        if opened:
+            user32.CloseClipboard()
+        if not transferred:
+            kernel32.GlobalFree(memory)
+
+    # Reopen and read back the OS-owned clipboard data before reporting success.
+    if not user32.OpenClipboard(None):
+        raise OSError("剪贴板已写入，但无法重新打开进行验证。")
+    try:
+        stored = user32.GetClipboardData(CF_UNICODETEXT)
+        if not stored:
+            raise OSError("剪贴板验证失败：未能读取文本数据。")
+        pointer = kernel32.GlobalLock(stored)
+        if not pointer:
+            raise OSError("剪贴板验证失败：无法读取文本内存。")
+        try:
+            actual = ctypes.wstring_at(pointer)
+        finally:
+            kernel32.GlobalUnlock(stored)
+        if actual != text:
+            raise OSError("剪贴板验证失败：写入内容与回读内容不一致。")
+    finally:
+        user32.CloseClipboard()
+
+
 def default_data_dir() -> Path:
     # Portable mode: keep all user data beside the application package.
     # The whole folder can be moved or backed up as one unit.
@@ -1212,13 +1299,14 @@ class LocalAIStudio(tk.Tk):
         self.output_text.configure(state="disabled")
 
     def copy_result(self):
-        if self.current_task:
-            text = "\n".join(self.current_output)
-        else:
-            text = self.last_result
-        self.clipboard_clear()
-        self.clipboard_append(text)
-        self.task_status.configure(text="结果已复制", fg="#159b79")
+        # Copy the complete text currently visible in the output panel.
+        text = self.output_text.get("1.0", "end-1c")
+        try:
+            set_system_clipboard_text(text)
+            self.task_status.configure(text="结果已复制并验证", fg="#159b79")
+        except Exception as exc:
+            self.task_status.configure(text="复制失败", fg="#b54747")
+            messagebox.showerror("复制失败", f"无法可靠写入系统剪贴板：{exc}")
 
     def clear_output(self):
         if self.current_task:
@@ -1330,8 +1418,8 @@ class LocalAIStudio(tk.Tk):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             text = f"命令：\n{data.get('command','')}\n\n执行结果：\n{data.get('output','')}\n\n状态：{data.get('status')}，退出码：{data.get('exit_code')}"
-            self.clipboard_clear(); self.clipboard_append(text)
-            messagebox.showinfo("已复制", "报告内容已复制到剪贴板。")
+            set_system_clipboard_text(text)
+            messagebox.showinfo("已复制", "报告内容已写入并验证系统剪贴板。")
         except Exception as exc:
             messagebox.showerror("读取失败", str(exc))
 
