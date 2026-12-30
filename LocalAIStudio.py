@@ -388,6 +388,9 @@ public sealed class LocalAIOutput : IDisposable {
     static readonly InputRouter consoleInput = new InputRouter();
     static LocalAIOutput() {
         Console.SetIn(consoleInput);
+        // Framework creates its timer and pool infrastructure lazily. Let it
+        // start before capturing host IDs; active work still trips PoolBusy.
+        if (win) System.Threading.Tasks.Task.Delay(1).Wait();
         HasExtraThreads(true);
     }
 
@@ -628,14 +631,6 @@ function __LOCALAI_WriteError($record, $fallback = $false) {
     [Console]::Out.WriteLine($prefix + $payload)
 }
 
-# Exercise Desktop's Write-Error path before freezing the host thread set.
-# Remove only the synthetic diagnostic, never real startup errors.
-if ($PSVersionTable.PSEdition -eq 'Desktop') {
-    $null = & { Write-Error 'LocalAI startup probe' -ErrorId LocalAIStartupProbe } 2>&1 | Out-String
-    if ($Error.Count -and $Error[0].FullyQualifiedErrorId -like 'LocalAIStartupProbe*') {
-        $Error.RemoveAt(0)
-    }
-}
 $ProgressPreference = $__LOCALAI_StartupProgress
 [Console]::Out.WriteLine('__LOCALAI_READY__')
 [Console]::Out.Flush()
