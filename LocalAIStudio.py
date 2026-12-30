@@ -628,13 +628,13 @@ function __LOCALAI_WriteError($record, $fallback = $false) {
     [Console]::Out.WriteLine($prefix + $payload)
 }
 
-# Desktop starts a CLR helper lazily during error rendering. Exercise that
-# path before recording host threads, without adding a record to $Error.
+# Exercise Desktop's Write-Error path before freezing the host thread set.
+# Remove only the synthetic diagnostic, never real startup errors.
 if ($PSVersionTable.PSEdition -eq 'Desktop') {
-    $null = [System.Management.Automation.ErrorRecord]::new(
-        [Exception]::new('startup'), 'startup',
-        [System.Management.Automation.ErrorCategory]::NotSpecified, $null) | Out-String
-    [GC]::Collect(2, [GCCollectionMode]::Forced, $false)
+    $null = & { Write-Error 'LocalAI startup probe' -ErrorId LocalAIStartupProbe } 2>&1 | Out-String
+    if ($Error.Count -and $Error[0].FullyQualifiedErrorId -like 'LocalAIStartupProbe*') {
+        $Error.RemoveAt(0)
+    }
 }
 $ProgressPreference = $__LOCALAI_StartupProgress
 [Console]::Out.WriteLine('__LOCALAI_READY__')
