@@ -44,9 +44,9 @@ jobs:
       - name: Upload Portable ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: Local-AI-Studio-v1.0.12-portable
+          name: Local-AI-Studio-v1.0.13-portable
           path: |
-            dist/Local-AI-Studio-v1.0.12-portable.zip
-            dist/Local-AI-Studio-v1.0.12-portable.zip.sha256
+            dist/Local-AI-Studio-v1.0.13-portable.zip
+            dist/Local-AI-Studio-v1.0.13-portable.zip.sha256
           if-no-files-found: error
           retention-days: 90

@@ -29,7 +29,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 APP_NAME = "Local AI Studio"
-APP_VERSION = "1.0.12"
+APP_VERSION = "1.0.13"
 DONE_PREFIX = "__LOCALAI_DONE__|"
 ERROR_PREFIX = "__LOCALAI_ERROR__|"
 PROMPT_PREFIX = "__LOCALAI_PROMPT__|"
