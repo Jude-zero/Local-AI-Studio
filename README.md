@@ -2,7 +2,9 @@
 
 **A lightweight Windows desktop terminal for ChatGPT-assisted local execution.**
 
-Current maintenance target: **v1.0.11** (development branch; not yet released).
+**v1.0.12 · Windows 便携版**
+
+建议解压到新的可写目录，保留旧版目录以便回退。云端 102 项自动化测试通过。Windows PowerShell 5.1、UAC 提权和真实系统剪贴板仍待 Windows 实机验证。
 
 Local AI Studio runs PowerShell commands on your own Windows computer and returns the output to your ChatGPT workflow. It uses a persistent PowerShell session and does not require an API key.
 
@@ -17,7 +19,7 @@ Local AI Studio 是一款面向 ChatGPT 的 Windows 本地执行终端。它将 
 - **实时输出**：显示命令输出、错误信息、退出码和耗时。
 - **快速粘贴**：支持粘贴按钮、鼠标右键、Ctrl+V 和 Shift+Insert。
 - **快捷执行**：Enter 执行，Shift+Enter 换行。
-- **结果复制**：区分复制本次结果、全部屏幕输出和选中内容；复制后会回读系统剪贴板验证。
+- **结果复制**：本次结果仅复制完整交付的已结束任务，包含状态、退出码和耗时。全部输出从上次清空起累计，独立于屏幕裁剪，超过 16,777,216 个字符时拒绝不完整复制。复制后回读系统剪贴板验证。
 - **历史记录**：可查看本地执行记录，也可关闭后续历史保存。
 - **管理员权限**：通过 Windows UAC 请求独立的管理员 PowerShell 会话。
 - **会话管理**：停止并重启会话；停止时会尝试终止该会话的子进程树。

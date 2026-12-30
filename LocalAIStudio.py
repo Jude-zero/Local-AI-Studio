@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import base64
+import codecs
 import ctypes
+import gzip
+import io
 import json
 import os
 import queue
@@ -13,9 +16,11 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
+import weakref
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime
@@ -24,7 +29,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 APP_NAME = "Local AI Studio"
-APP_VERSION = "1.0.11"
+APP_VERSION = "1.0.12"
 DONE_PREFIX = "__LOCALAI_DONE__|"
 ERROR_PREFIX = "__LOCALAI_ERROR__|"
 PROMPT_PREFIX = "__LOCALAI_PROMPT__|"
@@ -51,10 +56,24 @@ def set_system_clipboard_text(text: str) -> None:
     if not isinstance(text, str):
         raise TypeError("剪贴板内容必须是文本。")
 
+    if "\0" in text:
+        raise ValueError("内容含有 Windows 文本剪贴板无法完整保存的空字符。")
+
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     GMEM_MOVEABLE = 0x0002
     CF_UNICODETEXT = 13
+
+    # EmptyClipboard assigns ownership to the HWND passed to OpenClipboard.
+    # With NULL ownership Windows can reject SetClipboardData.
+    user32.GetActiveWindow.restype = ctypes.c_void_p
+    user32.IsWindow.argtypes = [ctypes.c_void_p]
+    user32.IsWindow.restype = ctypes.c_int
+    owner = user32.GetActiveWindow()
+    if not owner and tk._default_root is not None:
+        owner = tk._default_root.winfo_id()
+    if not owner or not user32.IsWindow(owner):
+        raise OSError("没有可用的应用窗口，无法安全写入剪贴板。")
 
     user32.OpenClipboard.argtypes = [ctypes.c_void_p]
     user32.OpenClipboard.restype = ctypes.c_int
@@ -70,6 +89,8 @@ def set_system_clipboard_text(text: str) -> None:
     kernel32.GlobalLock.restype = ctypes.c_void_p
     kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
     kernel32.GlobalUnlock.restype = ctypes.c_int
+    kernel32.GlobalSize.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalSize.restype = ctypes.c_size_t
     kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
     kernel32.GlobalFree.restype = ctypes.c_void_p
 
@@ -79,8 +100,11 @@ def set_system_clipboard_text(text: str) -> None:
     if not memory:
         raise OSError("无法为剪贴板分配内存。")
 
+    def close():
+        if not user32.CloseClipboard():
+            raise OSError("无法关闭 Windows 剪贴板，未能确认复制结果。")
+
     transferred = False
-    opened = False
     try:
         pointer = kernel32.GlobalLock(memory)
         if not pointer:
@@ -91,43 +115,55 @@ def set_system_clipboard_text(text: str) -> None:
             kernel32.GlobalUnlock(memory)
 
         for attempt in range(10):
-            if user32.OpenClipboard(None):
-                opened = True
-                break
-            if attempt < 9:
-                time.sleep(0.05)
-        if not opened:
-            raise OSError("无法打开 Windows 剪贴板，可能正被其他程序占用。")
-
-        if not user32.EmptyClipboard():
-            raise OSError("无法清空 Windows 剪贴板。")
-        if not user32.SetClipboardData(CF_UNICODETEXT, memory):
-            raise OSError("Windows 拒绝写入剪贴板数据。")
-        transferred = True
+            if attempt:
+                time.sleep(0.04)
+            if not user32.OpenClipboard(owner):
+                continue
+            try:
+                if user32.EmptyClipboard() and user32.SetClipboardData(CF_UNICODETEXT, memory):
+                    transferred = True
+                    break
+            finally:
+                close()
+        if not transferred:
+            raise OSError("剪贴板被占用或 Windows 拒绝写入，复制失败。")
     finally:
-        if opened:
-            user32.CloseClipboard()
         if not transferred:
             kernel32.GlobalFree(memory)
 
-    # Reopen and read back the OS-owned clipboard data before reporting success.
-    if not user32.OpenClipboard(None):
-        raise OSError("剪贴板已写入，但无法重新打开进行验证。")
-    try:
-        stored = user32.GetClipboardData(CF_UNICODETEXT)
-        if not stored:
-            raise OSError("剪贴板验证失败：未能读取文本数据。")
-        pointer = kernel32.GlobalLock(stored)
-        if not pointer:
-            raise OSError("剪贴板验证失败：无法读取文本内存。")
+    # After ownership transfer retry only the read. Never overwrite a newer
+    # copy from another application. Bound the read by the OS allocation.
+    for attempt in range(10):
+        if attempt:
+            time.sleep(0.04)
+        if not user32.OpenClipboard(owner):
+            continue
         try:
-            actual = ctypes.wstring_at(pointer)
+            stored = user32.GetClipboardData(CF_UNICODETEXT)
+            if not stored:
+                continue
+            size = kernel32.GlobalSize(stored)
+            if not size:
+                continue
+            pointer = kernel32.GlobalLock(stored)
+            if not pointer:
+                continue
+            try:
+                if size < len(payload) or ctypes.string_at(pointer, len(payload)) != payload:
+                    raise OSError("剪贴板回读内容与原文不一致，可能已被其他程序更改。")
+            finally:
+                kernel32.GlobalUnlock(stored)
+            return
         finally:
-            kernel32.GlobalUnlock(stored)
-        if actual != normalized_text:
-            raise OSError("剪贴板验证失败：写入内容与回读内容不一致。")
-    finally:
-        user32.CloseClipboard()
+            close()
+    raise OSError("剪贴板已写入，但多次回读仍失败，无法确认复制结果。")
+
+
+def _copy_feedback(label, text):
+    # Count logical characters and lines, including trailing blank lines.
+    body = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = body.count("\n") + 1 if body else 0
+    return f"{label}已复制并验证 · {len(body):,} 字符 · {lines:,} 行"
 
 
 def default_data_dir() -> Path:
@@ -217,7 +253,350 @@ try {
     [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
     [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
     $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-} catch {}
+} catch {
+    [Console]::Error.WriteLine("UTF-8 initialization failed: " + $_.ToString())
+}
+
+# Each EXEC has its own inherited stdout/stderr. Changing Console.Out alone
+# would still leave native descendants writing into the persistent host pipe.
+try {
+    Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.IO;
+using System.IO.Pipes;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
+
+public sealed class LocalAIOutput : IDisposable {
+    [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int id);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool SetStdHandle(int id, IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool SetHandleInformation(IntPtr h, uint mask, uint flags);
+    [DllImport("libc")] static extern int dup(int fd);
+    [DllImport("libc")] static extern int fcntl(int fd, int cmd, int flags);
+    [DllImport("libc")] static extern int dup2(int src, int dst);
+    [DllImport("libc")] static extern int close(int fd);
+    // ConsoleHost may cache this facade. An ExecutionContext retains its own
+    // route even after the foreground pipeline has moved to a different EXEC.
+    static readonly object gate = new object();
+    static readonly TextWriter control = Console.Out;
+    static readonly TextReader commands = CommandReader();
+    static TextReader CommandReader() {
+        if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+            if (!SetHandleInformation(GetStdHandle(-10), 1, 0))
+                throw new IOException("Cannot isolate command input");
+            return Console.In;
+        }
+        int fd = dup(0);
+        if (fcntl(fd, 2, 1) < 0) throw new IOException("Cannot save command input");
+        return new StreamReader(new FileStream(new SafeFileHandle(new IntPtr(fd), true),
+            FileAccess.Read), new UTF8Encoding(false));
+    }
+    static readonly bool win = Environment.OSVersion.Platform == PlatformID.Win32NT;
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+    [DllImport("libc")] static extern int open(string path, int flags);
+    static readonly SafeFileHandle discard = OpenIdle();
+    static SafeFileHandle OpenIdle() {
+        SafeFileHandle h = win ? CreateFile("NUL", 0xc0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)
+            : new SafeFileHandle(new IntPtr(open("/dev/null", 2)), true);
+        if (h.IsInvalid || (win && !SetHandleInformation(h.DangerousGetHandle(), 1, 1)))
+            throw new IOException("Cannot open idle handle");
+        return h;
+    }
+    static readonly IntPtr idle = discard.DangerousGetHandle();
+    static readonly System.Threading.AsyncLocal<LocalAIOutput> route =
+        new System.Threading.AsyncLocal<LocalAIOutput>(Changed);
+    static LocalAIOutput foreground;
+    static int retired, retiredWorkers;
+    int contexts, workers;
+    bool closed, isolated, warned, uncertain;
+    public bool Incomplete { get; private set; }
+
+    // UnsafeQueueUserWorkItem does not carry AsyncLocal values. A callback
+    // already running at the boundary can launch a process at any point in B.
+    // A queued count is available on modern .NET but not on Framework 4.x.
+    static readonly System.Reflection.PropertyInfo pendingWork =
+        typeof(System.Threading.ThreadPool).GetProperty("PendingWorkItemCount");
+    static bool PoolBusy() {
+        int max, available, unused;
+        System.Threading.ThreadPool.GetMaxThreads(out max, out unused);
+        System.Threading.ThreadPool.GetAvailableThreads(out available, out unused);
+        int caller = System.Threading.Thread.CurrentThread.IsThreadPoolThread ? 1 : 0;
+        return max - available > caller ||
+            (pendingWork != null && (long)pendingWork.GetValue(null, null) != 0);
+    }
+    // A standalone Thread started with SuppressFlow is invisible both to
+    // AsyncLocal and to ThreadPool counters. Keep the pre-user-code baseline:
+    // an unknown thread is never promoted just because it survived another EXEC.
+    static readonly System.Collections.Generic.HashSet<int> hostThreads =
+        new System.Collections.Generic.HashSet<int>();
+    [DllImport("kernel32.dll")] static extern int GetCurrentThreadId();
+    static bool HasExtraThreads(bool baseline) {
+        using (var proc = System.Diagnostics.Process.GetCurrentProcess()) {
+            foreach (System.Diagnostics.ProcessThread thread in proc.Threads) {
+                int id = thread.Id;
+                if (baseline) hostThreads.Add(id);
+                if (hostThreads.Contains(id)) continue;
+                if (!win) {
+                    // CoreCLR starts GC and pool workers lazily on the Linux
+                    // test host. Pool work is checked independently by PoolBusy.
+                    try {
+                        string name = File.ReadAllText("/proc/self/task/" + id + "/comm").Trim();
+                        if (name == ".NET BGC" || name == ".NET TP Worker") continue;
+                    } catch (FileNotFoundException) { continue; }
+                      catch (DirectoryNotFoundException) { continue; }
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    readonly TextWriter output = Console.Out, error = Console.Error;
+    readonly IntPtr savedOut, savedErr;
+    readonly StreamWriter writer;
+    readonly StreamReader input;
+
+    static readonly int commandThread = System.Threading.Thread.CurrentThread.ManagedThreadId;
+    public static string ReadCommand() {
+        if (System.Threading.Thread.CurrentThread.ManagedThreadId != commandThread || foreground != null)
+            throw new InvalidOperationException("Not the command loop");
+        return commands.ReadLine();
+    }
+
+    // Console.In is process-wide. Never publish a task reader or the EXEC reader
+    // there: a cached Console.In must check the caller on every read.
+    sealed class InputRouter : TextReader {
+        static TextReader Current {
+            get {
+                LocalAIOutput owner = route.Value;
+                if (owner == null || owner != foreground || owner.closed ||
+                    System.Threading.Thread.CurrentThread.ManagedThreadId != commandThread)
+                    return TextReader.Null;
+                return owner.input;
+            }
+        }
+        public override int Peek() { return Current.Peek(); }
+        public override int Read() { return Current.Read(); }
+        public override int Read(char[] buffer, int index, int count) {
+            return Current.Read(buffer, index, count);
+        }
+        public override string ReadLine() { return Current.ReadLine(); }
+    }
+    static readonly InputRouter consoleInput = new InputRouter();
+    static LocalAIOutput() {
+        Console.SetIn(consoleInput);
+        HasExtraThreads(true);
+    }
+
+    // Read-Host uses the private command stream. Native stdin never carries
+    // protocol replies, even if someone opens the raw standard input handle.
+    public static string ReadReply(string id) {
+        if (System.Threading.Thread.CurrentThread.ManagedThreadId != commandThread ||
+            foreground == null || route.Value != foreground)
+            throw new InvalidOperationException("Not the foreground command");
+        string prefix = "INPUT|" + id + "|";
+        string line = commands.ReadLine();
+        if (line == null || !line.StartsWith(prefix, StringComparison.Ordinal))
+            throw new IOException("Unexpected input owner");
+        return Encoding.UTF8.GetString(Convert.FromBase64String(line.Substring(prefix.Length)));
+    }
+
+    public static void Idle(string message) { control.WriteLine(message); control.Flush(); }
+
+    // Runtime workers can briefly resume an old ExecutionContext too. Restore
+    // foreground handles when they leave. Report actual writes, not transitions.
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool PeekNamedPipe(IntPtr h, IntPtr data, uint size, IntPtr read,
+        out int available, IntPtr left);
+    [DllImport("libc")] static extern int ioctl(int fd, uint request, out int available);
+    static readonly AnonymousPipeServerStream quarantine = CreateQuarantine();
+
+    // The drain and the completion check share gate. There is no gap in which
+    // data has left the pipe but has not yet invalidated the foreground result.
+    static int PendingBytes() {
+        int available;
+        IntPtr h = quarantine.SafePipeHandle.DangerousGetHandle();
+        bool ok = win ? PeekNamedPipe(h, IntPtr.Zero, 0, IntPtr.Zero, out available, IntPtr.Zero)
+                      : ioctl(h.ToInt32(), 0x541B, out available) == 0; // Linux FIONREAD
+        if (!ok) throw new IOException("Cannot inspect isolated output");
+        return available;
+    }
+
+    static AnonymousPipeServerStream CreateQuarantine() {
+        var sink = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+        var drain = new System.Threading.Thread(() => {
+            byte[] buffer = new byte[8192];
+            try {
+                for (;;) {
+                    lock (gate) {
+                        int count = PendingBytes();
+                        if (count > 0) {
+                            if (sink.Read(buffer, 0, Math.Min(count, buffer.Length)) == 0) return;
+                            if (foreground != null && foreground.usedQuarantine) Warn();
+                            continue;
+                        }
+                    }
+                    System.Threading.Thread.Sleep(25);
+                }
+            } catch (IOException) { Environment.Exit(1); }
+        });
+        drain.IsBackground = true;
+        drain.Start();
+        return sink;
+    }
+
+    static void Warn() {
+        lock (gate) {
+            if (foreground != null && !foreground.warned) {
+                foreground.warned = true;
+                foreground.Incomplete = true;
+                Idle("已隔离无法确认归属的后台输出。若原生程序需要交互，请在后台任务退出后重试。");
+            }
+        }
+    }
+
+    bool usedQuarantine;
+    IntPtr replyHandle, outputHandle;
+    void Bind() {
+        isolated = uncertain || retired != 0;
+        if (isolated) usedQuarantine = true;
+        uint inherit = isolated ? 0u : 1u;
+        if (win && (!SetHandleInformation(replyHandle, 1, inherit) ||
+                    !SetHandleInformation(outputHandle, 1, inherit)))
+            throw new IOException("Cannot change task handle inheritance");
+        if (isolated) {
+            IntPtr h = quarantine.ClientSafePipeHandle.DangerousGetHandle();
+            Redirect(idle, h, h);
+        } else Redirect(replyHandle, outputHandle, outputHandle);
+    }
+
+    static void Changed(System.Threading.AsyncLocalValueChangedArgs<LocalAIOutput> args) {
+        lock (gate) {
+            LocalAIOutput old = args.PreviousValue, next = args.CurrentValue;
+            int worker = System.Threading.Thread.CurrentThread.IsThreadPoolThread ? 1 : 0;
+            // Framework has no portable pool thread name. Idle pool threads
+            // observed here are safe to recognize because PoolBusy checks work.
+            if (win && worker != 0) hostThreads.Add(GetCurrentThreadId());
+            if (old != null) {
+                old.contexts--;
+                old.workers -= worker;
+                if (old.closed) {
+                    retired--;
+                    retiredWorkers -= worker;
+                    System.Threading.Monitor.PulseAll(gate);
+                }
+            }
+            if (next != null) {
+                next.contexts++;
+                next.workers += worker;
+                if (next.closed) { retired++; retiredWorkers += worker; }
+            }
+            if (foreground != null && foreground.isolated != (foreground.uncertain || retired != 0)) {
+                // Exceptions in runtime context notifications cannot be propagated.
+                try { foreground.Bind(); }
+                catch { Environment.Exit(1); }
+            }
+        }
+    }
+
+    sealed class Router : TextWriter {
+        public override Encoding Encoding { get { return Encoding.UTF8; } }
+        void Send(Action<TextWriter> write) {
+            lock (gate) {
+                LocalAIOutput owner = route.Value;
+                if (owner != null && !owner.closed) write(owner.writer);
+                else Warn();
+            }
+        }
+        public override void Write(char c) { Send(w => w.Write(c)); }
+        public override void Write(string s) { Send(w => w.Write(s)); }
+        public override void Write(char[] c, int i, int n) { Send(w => w.Write(c, i, n)); }
+        public override void WriteLine(string s) { Send(w => w.WriteLine(s)); }
+        public override void Flush() { Send(w => w.Flush()); }
+    }
+    static readonly Router router = new Router();
+
+    static void Redirect(IntPtr stdin, IntPtr stdout, IntPtr stderr) {
+        bool ok = win ? SetStdHandle(-10, stdin) && SetStdHandle(-11, stdout) && SetStdHandle(-12, stderr)
+                      : dup2(stdin.ToInt32(), 0) >= 0 && dup2(stdout.ToInt32(), 1) >= 0 && dup2(stderr.ToInt32(), 2) >= 0;
+        if (!ok) throw new IOException("Cannot redirect task I/O");
+    }
+
+    static FileStream Open(string target, FileAccess access) {
+        return win ? new FileStream(new SafeFileHandle(new IntPtr(long.Parse(target)), true), access)
+                   : new FileStream(target, FileMode.Open, access, FileShare.ReadWrite);
+    }
+
+    public LocalAIOutput(string target) {
+        string[] paths = target.Split('|');
+        if (win) {
+            savedOut = GetStdHandle(-11);
+            savedErr = GetStdHandle(-12);
+            if (!SetHandleInformation(savedOut, 1, 0) || !SetHandleInformation(savedErr, 1, 0))
+                throw new IOException("Cannot isolate session handles");
+        } else {
+            savedOut = new IntPtr(dup(1));
+            savedErr = new IntPtr(dup(2));
+            if (fcntl(savedOut.ToInt32(), 2, 1) < 0 || fcntl(savedErr.ToInt32(), 2, 1) < 0)
+                throw new IOException("Cannot save session handles");
+        }
+        FileStream pipe = Open(paths[0], FileAccess.Write);
+        FileStream replies = Open(paths[1], FileAccess.Read);
+        writer = new StreamWriter(pipe, new UTF8Encoding(false));
+        writer.AutoFlush = true;
+        input = new StreamReader(replies, new UTF8Encoding(false));
+        replyHandle = replies.SafeFileHandle.DangerousGetHandle();
+        outputHandle = pipe.SafeFileHandle.DangerousGetHandle();
+        try {
+            lock (gate) {
+                // Give outstanding runtime callbacks a chance to release their
+                // contexts. Never assume a timeout means a writer has exited.
+                var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                while ((retiredWorkers > 0 || PoolBusy()) && elapsed.ElapsedMilliseconds < 250)
+                    System.Threading.Monitor.Wait(gate, 10);
+                // Latch uncertainty for the entire EXEC, even if a tracked
+                // context later exits. The time budget never authorizes I/O.
+                uncertain = HasExtraThreads(false) || PoolBusy();
+                foreground = this;
+                Bind();
+                route.Value = this;
+            }
+            Console.SetIn(consoleInput);
+            Console.SetOut(router);
+            Console.SetError(router);
+        } catch { Dispose(); throw; }
+    }
+
+    public void Dispose() {
+        lock (gate) {
+            if (closed) return;
+            if (usedQuarantine && PendingBytes() > 0) Warn();
+            closed = true;
+            retired += contexts;
+            retiredWorkers += workers;
+            foreground = null;
+            route.Value = null;
+            Redirect(idle, savedOut, savedErr);
+        }
+        try {
+            Console.SetIn(consoleInput);
+            Console.SetOut(output);
+            Console.SetError(error);
+        } finally {
+            if (!win) { close(savedOut.ToInt32()); close(savedErr.ToInt32()); }
+            input.Dispose();
+            writer.Dispose();
+        }
+    }
+}
+'@
+} catch {
+    [Console]::Error.WriteLine($_.ToString())
+    exit 1
+}
 
 function global:Read-Host {
     [CmdletBinding()]
@@ -227,78 +606,132 @@ function global:Read-Host {
     )
     $p = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$Prompt))
     $secureFlag = if ($AsSecureString) { '1' } else { '0' }
-    [Console]::Out.WriteLine()
     [Console]::Out.WriteLine('__LOCALAI_PROMPT__|' + $p + '|' + $secureFlag)
     [Console]::Out.Flush()
-    $reply = [Console]::In.ReadLine()
-    if ($null -eq $reply) { return $null }
-    if ($reply.StartsWith('INPUT|')) {
-        $value = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($reply.Substring(6)))
-    } else {
-        $value = $reply
-    }
+    $value = [LocalAIOutput]::ReadReply($__LOCALAI_TaskId)
     if ($AsSecureString) {
         return ConvertTo-SecureString -String $value -AsPlainText -Force
     }
     return $value
 }
 
+function __LOCALAI_WriteError($record, $fallback = $false) {
+    $message = $record.ToString()
+    $prefix = '__LOCALAI_ERROR__|'
+    if ($fallback) {
+        $prefix += 'fallback|' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($message)) + '|'
+    }
+    if ($record.InvocationInfo -and $record.InvocationInfo.PositionMessage) {
+        $message += "`n" + $record.InvocationInfo.PositionMessage.Trim()
+    }
+    $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($message))
+    [Console]::Out.WriteLine($prefix + $payload)
+}
+
 [Console]::Out.WriteLine('__LOCALAI_READY__')
 [Console]::Out.Flush()
 while ($true) {
-    $line = [Console]::In.ReadLine()
+    # A separate loop witness also covers a lost DONE and RETURN pair.
+    if ($__LOCALAI_Completed) {
+        [LocalAIOutput]::Idle('__LOCALAI_IDLE__|' + $__LOCALAI_Completed)
+        $__LOCALAI_Completed = $null
+    }
+    $line = [LocalAIOutput]::ReadCommand()
     if ($null -eq $line) { break }
     if ($line -eq 'QUIT') { break }
     if ($line.StartsWith('EXEC|')) {
-        $parts = $line.Split('|', 3)
-        if ($parts.Length -lt 3) { continue }
-        $taskId = $parts[1]
+        $parts = $line.Split('|', 4)
+        if ($parts.Length -lt 4) { continue }
+        $__LOCALAI_TaskId = $parts[1]
         try {
-            $code = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($parts[2]))
+            $__LOCALAI_Target = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($parts[2]))
+            $__LOCALAI_Channel = [LocalAIOutput]::new($__LOCALAI_Target)
+        } catch {
+            [Console]::Error.WriteLine($_.ToString())
+            exit 1
+        }
+        try {
+            $code = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($parts[3]))
             $global:LASTEXITCODE = 0
-            # Snapshot existing errors so this task only reports new ErrorRecords.
             $__LOCALAI_ErrorBefore = @($global:Error)
-            try {
-                # Suppress PowerShell's redirected CLIXML error stream. The ErrorRecords
-                # remain in $Error and are emitted below as plain UTF-8 protocol lines.
-                Invoke-Expression -Command $code 2>$null
-                $ok = $?
-                $rc = 0
-                if (-not $ok) { $rc = 1 }
-                if ($global:LASTEXITCODE -is [int] -and $global:LASTEXITCODE -ne 0) { $rc = [int]$global:LASTEXITCODE }
-            } catch {
-                $rc = 1
+            $__LOCALAI_ExitCode = 0
+            # Dot-source to keep variables/functions in the persistent scope.
+            # Out-Default ends formatting per EXEC and allows native console I/O.
+            # Capture status inside the block, before the formatter can change it.
+            $__LOCALAI_Failure = $null
+            $__LOCALAI_Run = {
+                try {
+                    Invoke-Expression -Command $code
+                    $__LOCALAI_Ok = $?
+                    if (-not $__LOCALAI_Ok) { $__LOCALAI_ExitCode = 1 }
+                    if ($global:LASTEXITCODE -is [int] -and $global:LASTEXITCODE -ne 0) {
+                        $__LOCALAI_ExitCode = [int]$global:LASTEXITCODE
+                    }
+                } catch {
+                    $__LOCALAI_ExitCode = 1
+                    $__LOCALAI_Failure = $_
+                }
             }
-            $__LOCALAI_NewErrors = @()
+            # Widen only explicit, unredirected display tables. Work backwards
+            # to preserve AST offsets, including inline comments and UTF-16 text.
+            # Leave native I/O, assignments and user-specified sinks untouched.
+            if ($code -match '(?i)\b(format-table|ft)\b') {
+                $__LOCALAI_Ast = [System.Management.Automation.Language.Parser]::ParseInput(
+                    $code, [ref]$null, [ref]$null)
+                $__LOCALAI_Statements = $__LOCALAI_Ast.EndBlock.Statements
+                for ($__LOCALAI_i = $__LOCALAI_Statements.Count - 1; $__LOCALAI_i -ge 0; $__LOCALAI_i--) {
+                    $__LOCALAI_Pipe = $__LOCALAI_Statements[$__LOCALAI_i]
+                    if ($__LOCALAI_Pipe -isnot [System.Management.Automation.Language.PipelineAst]) { continue }
+                    $__LOCALAI_Last = $__LOCALAI_Pipe.PipelineElements[-1]
+                    if ($__LOCALAI_Last -is [System.Management.Automation.Language.CommandAst] -and
+                        !$__LOCALAI_Last.Redirections.Count -and
+                        $__LOCALAI_Last.GetCommandName() -in @('Format-Table', 'ft', 'Microsoft.PowerShell.Utility\Format-Table')) {
+                        $code = $code.Insert($__LOCALAI_Last.Extent.EndOffset,
+                            ' | Microsoft.PowerShell.Utility\Out-String -Stream -Width 262144')
+                    }
+                }
+            }
+            . $__LOCALAI_Run 2>&1 | Microsoft.PowerShell.Core\Out-Default
+            # Keep the baseline $Error fallback for non-rendered records (e.g.
+            # SilentlyContinue). Send these in chronological order, before DONE.
+            $__LOCALAI_New = [System.Collections.Generic.Stack[object]]::new()
             foreach ($__LOCALAI_Err in $global:Error) {
-                $isOld = $false
-                foreach ($__LOCALAI_OldErr in $__LOCALAI_ErrorBefore) {
-                    if ([object]::ReferenceEquals($__LOCALAI_Err, $__LOCALAI_OldErr)) {
-                        $isOld = $true
+                $__LOCALAI_Old = $false
+                foreach ($__LOCALAI_Prev in $__LOCALAI_ErrorBefore) {
+                    if ([object]::ReferenceEquals($__LOCALAI_Err, $__LOCALAI_Prev)) {
+                        $__LOCALAI_Old = $true
                         break
                     }
                 }
-                if ($isOld) { break }
-                $__LOCALAI_NewErrors += $__LOCALAI_Err
-            }
-            if ($__LOCALAI_NewErrors.Count -gt 0) {
-                [array]::Reverse($__LOCALAI_NewErrors)
-                foreach ($__LOCALAI_Err in $__LOCALAI_NewErrors) {
-                    $errorText = $__LOCALAI_Err.ToString()
-                    if ($__LOCALAI_Err.InvocationInfo -and $__LOCALAI_Err.InvocationInfo.PositionMessage) {
-                        $errorText += "`n" + $__LOCALAI_Err.InvocationInfo.PositionMessage.Trim()
-                    }
-                    $errorPayload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($errorText))
-                    [Console]::Out.WriteLine('__LOCALAI_ERROR__|' + $errorPayload)
+                if ($__LOCALAI_Old) { break }
+                if ($__LOCALAI_ExitCode -eq 0) { $__LOCALAI_ExitCode = 1 }
+                if ($null -eq $__LOCALAI_Failure -or
+                    -not [object]::ReferenceEquals($__LOCALAI_Err.Exception, $__LOCALAI_Failure.Exception)) {
+                    $__LOCALAI_New.Push($__LOCALAI_Err)
                 }
-                if ($rc -eq 0) { $rc = 1 }
+            }
+            foreach ($__LOCALAI_Err in $__LOCALAI_New) {
+                __LOCALAI_WriteError $__LOCALAI_Err $true
+            }
+            if ($null -ne $__LOCALAI_Failure) {
+                __LOCALAI_WriteError $__LOCALAI_Failure
             }
         } catch {
-            [Console]::Error.WriteLine($_.ToString())
-            $rc = 1
+            __LOCALAI_WriteError $_
+            $__LOCALAI_ExitCode = 1
         }
-        [Console]::Out.WriteLine()
-        [Console]::Out.WriteLine('__LOCALAI_DONE__|' + $taskId + '|' + $rc)
+        [Console]::Error.Flush()
+        [Console]::Out.Flush()
+        [Console]::Out.WriteLine('__LOCALAI_DONE__|' + $__LOCALAI_TaskId + '|' + $__LOCALAI_ExitCode)
+        [Console]::Out.Flush()
+        try { $__LOCALAI_Channel.Dispose() } catch { exit 1 }
+        # Ordered on the control pipe before RETURN, independent of DONE order.
+        if ($__LOCALAI_Channel.Incomplete) {
+            [LocalAIOutput]::Idle('__LOCALAI_INCOMPLETE__|' + $__LOCALAI_TaskId)
+        }
+        # Independent completion witness on the original session pipe.
+        $__LOCALAI_Completed = $__LOCALAI_TaskId
+        [Console]::Out.WriteLine('__LOCALAI_RETURN__|' + $__LOCALAI_TaskId)
         [Console]::Out.Flush()
     }
 }
@@ -309,88 +742,410 @@ def encoded_command(script: str) -> str:
     return base64.b64encode(script.encode("utf-16le")).decode("ascii")
 
 
+class _OutputParser:
+    """Decode a session stream. Output events are exact fragments, never implicit lines."""
+
+    _native = re.compile(
+        r"\[Y\].{0,160}yes|\(Y/N\)|\[Y/N\]|are you sure|do you want to continue|"
+        r"continue\?\s*$|proceed\?\s*$", re.I
+    )
+    _xml_limit = 1024 * 1024
+    _batch_limit = 128 * 1024
+
+    def __init__(self, tokens, emit):
+        self.tokens = tokens
+        self.emit = emit
+        self.control = re.compile("|".join(map(re.escape, tokens.values())))
+        # Never emit a prefix of a session token at a chunk boundary.
+        self.prefixes = {token[:i] for token in tokens.values() for i in range(1, len(token))}
+        self.max_token = max(map(len, tokens.values()))
+        self.decoder = codecs.getincrementaldecoder("utf-8")("backslashreplace")
+        self.pending = ""
+        self.fragments = []
+        self.batch_chars = 0
+        self.xml = None
+        self.xml_started = False
+        self.prompt_tail = ""
+        self.prompt_shown = False
+        self.continuation = False
+
+    def _flush(self):
+        if self.fragments:
+            self.emit({"type": "output", "text": "".join(self.fragments)})
+            self.fragments.clear()
+            self.batch_chars = 0
+
+    def _end_xml(self):
+        # An incomplete envelope must not consume the next prompt or DONE.
+        if self.xml is not None:
+            self.fragments.append(self.xml.getvalue())
+            self.xml = None
+
+    @staticmethod
+    def _xml_value(value):
+        # CLIXML escapes individual UTF-16 units, including surrogate pairs.
+        # Decode once, so an escaped literal "_x000A_" remains literal.
+        value = re.sub(r"_x([0-9a-f]{4})_", lambda m: chr(int(m[1], 16)), value, flags=re.I)
+        return value.encode("utf-16le", "surrogatepass").decode("utf-16le", "backslashreplace")
+
+    def _xml_line(self, line):
+        if not self.continuation and line.strip("\ufeff \t\r\n") == "#< CLIXML":
+            self._end_xml()
+            self.xml = io.StringIO()
+            self.xml.write(line)
+            self.xml_started = False
+            return True
+        if self.xml is None:
+            return False
+        if not self.xml_started and line.strip():
+            if not line.lstrip("\ufeff \t").startswith(("<Objs", "<?xml")):
+                self._end_xml()
+                return False
+            self.xml_started = True
+        self.xml.write(line)
+        if self.xml.tell() > self._xml_limit:
+            self._end_xml()
+            return True
+        if "</Objs>" not in line and not re.fullmatch(r"\s*<Objs\b[^>]*/>\s*", line):
+            return True
+        raw = self.xml.getvalue()
+        self.xml = None
+        xml, end, suffix = raw.partition("</Objs>")
+        if not end or suffix in ("\n", "\r\n"):
+            suffix = ""
+        try:
+            root = ET.fromstring((xml + end).partition("\n")[2].lstrip("\ufeff \t\r\n"))
+        except ET.ParseError:
+            self.fragments.append(raw)
+            return True
+        if (root.tag.rsplit("}", 1)[-1] != "Objs" or (root.text or "").strip()
+                or any((record.tail or "").strip() for record in root)):
+            self.fragments.append(raw)
+            return True
+        messages = []
+        for record in root:
+            # PowerShell emits both string records and structured ErrorRecords.
+            if record.tag.rsplit("}", 1)[-1] == "S" and len(record) == 0:
+                value = record.text or ""
+            else:
+                value = next((n.text for n in record.iter() if n.get("N") == "Message" and n.text), None)
+                if value is None:
+                    value = next((n.text for n in record if n.tag.endswith("ToString") and n.text), None)
+            if value is None:
+                # Unknown schema: preserve the original envelope rather than
+                # silently dropping records or reserializing untrusted XML.
+                self.fragments.append(raw)
+                return True
+            value = self._xml_value(value)
+            messages.append(value if value.endswith(("\n", "\r")) else value + "\n")
+        self.fragments.extend(messages)
+        if suffix:
+            self._body(suffix)
+        return True
+
+    def _body(self, text):
+        if not text or self._xml_line(text):
+            return
+        self.fragments.append(text)
+        if self.prompt_shown:
+            return
+        probe = self.prompt_tail + text
+        self.prompt_tail = probe[-180:]
+        if self._native.search(probe):
+            self.prompt_shown = True
+            self._flush()
+            self.emit({"type": "prompt", "prompt": self.prompt_tail.strip(), "secure": False, "mode": "native"})
+
+    def _line(self, line):
+        match = self.control.search(line)
+        if not match:
+            self._body(line)
+            return
+        self._body(line[:match.start()])
+        self._end_xml()
+        # A damaged record must not swallow a following prompt or DONE.
+        start = match
+        for following in self.control.finditer(line, match.end()):
+            self._record(start.group(), line[start.end():following.start()])
+            start = following
+        self._record(start.group(), line[start.end():])
+
+    def _record(self, token, payload_line):
+        data = payload_line.rstrip("\r\n")
+        try:
+            if token == self.tokens["error"]:
+                if data.startswith("fallback|"):
+                    _, key, payload = data.split("|")
+                    summary = base64.b64decode(key, validate=True).decode("utf-8", "backslashreplace")
+                    message = base64.b64decode(payload, validate=True).decode("utf-8", "backslashreplace")
+                    self._flush()
+                    self.emit({"type": "fallback", "summary": summary, "text": message})
+                else:
+                    message = base64.b64decode(data, validate=True).decode("utf-8", "backslashreplace")
+                    self.fragments.append("[错误] " + message + "\n")
+                return
+            if token == self.tokens["done"]:
+                task_id, rc = data.split("|")
+                event = {"type": "done", "id": task_id, "exit_code": int(rc)}
+            elif token == self.tokens["prompt"]:
+                prompt, secure = data.split("|")
+                event = {"type": "prompt", "mode": "readhost", "secure": secure == "1",
+                         "prompt": base64.b64decode(prompt, validate=True).decode("utf-8", "backslashreplace")}
+            else:
+                event = {"type": "ready"}
+        except ValueError:
+            self.fragments.append(payload_line)
+            return
+        self._flush()
+        self.emit(event)
+
+    def _partial(self, text):
+        # Deliver unterminated native prompts immediately. Retain only possible
+        # control data, incomplete XML, and a CR that could belong to a CRLF.
+        marker = self.control.search(text)
+        end = marker.start() if marker else len(text)
+        if not marker:
+            for i in range(max(0, end - self.max_token), end):
+                if text[i] == "_" and text[i:] in self.prefixes:
+                    end = i
+                    break
+            if end and text[end - 1] == "\r":
+                end -= 1
+        body = text[:end]
+        if self.xml is not None:
+            if (len(body) + self.xml.tell() <= self._xml_limit and
+                    (body.lstrip().startswith("<") or not self._native.search(body[-180:]))):
+                return text
+            self._end_xml()
+        if not self.continuation and "#< CLIXML".startswith(body.strip("\ufeff \t")) and len(body) < 64:
+            return text
+        if body:
+            self.batch_chars += len(body)
+            self._body(body)
+            self.continuation = True
+        return text[end:]
+
+    def feed(self, data, final=False):
+        chunk = self.pending + self.decoder.decode(data, final)
+        pos = 0
+        while (end := chunk.find("\n", pos)) != -1:
+            self._line(chunk[pos:end + 1])
+            self.prompt_shown = self.continuation = False
+            self.prompt_tail = ""
+            pos = end + 1
+        tail = chunk[pos:]
+        if final:
+            self._line(tail)
+            self._end_xml()
+            self.pending = ""
+        else:
+            if pos:
+                self._flush()
+            self.pending = self._partial(tail) if tail else ""
+            # Avoid making Tk re-layout a growing long line on every pipe read.
+            # Prompts and control records always flush synchronously above.
+            if 1024 <= self.batch_chars < self._batch_limit:
+                return
+        self._flush()
+
+
+def _bootstrap_argument(script):
+    # Windows CreateProcess limits the entire command line to 32767 UTF-16 units.
+    payload = base64.b64encode(gzip.compress(script.encode("utf-8"))).decode("ascii")
+    return encoded_command(
+        f"$bytes=[Convert]::FromBase64String('{payload}');"
+        "$stream=[IO.Compression.GZipStream]::new([IO.MemoryStream]::new($bytes),"
+        "[IO.Compression.CompressionMode]::Decompress);"
+        "Invoke-Expression ([IO.StreamReader]::new($stream).ReadToEnd())"
+    )
+
+
+class _TaskChannel:
+    """The reader and inherited write handle belong to one EXEC, never to the next."""
+    def __init__(self, proc, task_id):
+        self.proc = proc
+        self.id = task_id
+        self.done = None
+        self.returned = False
+        self.incomplete = False
+        self.boundary = None
+        self.reader = None
+        self.generation = None
+        self.wire_id = uuid.uuid4().hex
+        self.dispatching = False
+        self.directory = None
+        self.keeper = self.input_keeper = None
+        if os.name == "nt":
+            import _winapi
+            import msvcrt
+
+            def duplicate(fd):
+                return _winapi.DuplicateHandle(
+                    _winapi.GetCurrentProcess(), msvcrt.get_osfhandle(fd),
+                    proc._handle, 0, True, _winapi.DUPLICATE_SAME_ACCESS)
+
+            read_fd, write_fd = os.pipe()
+            try:
+                input_fd, reply_fd = os.pipe()
+                try:
+                    self.target = f"{duplicate(write_fd)}|{duplicate(input_fd)}"
+                except Exception:
+                    os.close(reply_fd)
+                    raise
+                finally:
+                    os.close(input_fd)
+            except Exception:
+                os.close(read_fd)
+                raise
+            finally:
+                os.close(write_fd)
+        else:
+            self.directory = tempfile.TemporaryDirectory(prefix="las-")
+            out = os.path.join(self.directory.name, "stdout")
+            inp = os.path.join(self.directory.name, "stdin")
+            self.target = out + "|" + inp
+            os.mkfifo(out, 0o600)
+            os.mkfifo(inp, 0o600)
+            read_fd = os.open(out, os.O_RDONLY | os.O_NONBLOCK)
+            self.keeper = os.open(out, os.O_WRONLY)
+            self.input_keeper = os.open(inp, os.O_RDONLY | os.O_NONBLOCK)
+            reply_fd = os.open(inp, os.O_WRONLY)
+            os.set_blocking(read_fd, True)
+        self.replies = os.fdopen(reply_fd, "wb")
+        self.stream = os.fdopen(read_fd, "rb")
+
+    def release(self):
+        self.replies.close()
+        if self.keeper is not None:
+            os.close(self.keeper)
+            os.close(self.input_keeper)
+            self.keeper = self.input_keeper = None
+            self.directory.cleanup()
+
+
 class PowerShellSession:
-    """One long-lived PowerShell process with a small line-based control protocol."""
+    """One persistent shell. Its original pipe is reserved for session control."""
+    boundary_timeout = 10.0
+    max_readers = 16
+
     def __init__(self, callback):
         self.callback = callback
         self.proc = None
+        self._readers = set()
         self.write_lock = threading.Lock()
+        self.lock = threading.RLock()
         self.reader_thread = None
         self.current_id = None
         self.current_output = []
+        self.channel = None
         self.alive = False
-        self.protocol_nonce = secrets.token_hex(12)
-        self.protocol = protocol_tokens(self.protocol_nonce)
-        self.done_prefix = self.protocol["done"]
-        self.error_prefix = self.protocol["error"]
-        self.prompt_prefix = self.protocol["prompt"]
-        self.ready_prefix = self.protocol["ready"]
+        self.fault = None
         self.start()
 
-    def emit(self, event: dict):
-        try:
-            self.callback(event)
-        except Exception:
-            pass
+    def emit(self, event, task=None):
+        if task and task.generation:
+            event = dict(event, generation=task.generation)
+        self.callback(event)
 
     def start(self):
-        # Generate fresh protocol markers for every process start, including restarts.
         self.protocol_nonce = secrets.token_hex(12)
         self.protocol = protocol_tokens(self.protocol_nonce)
-        self.done_prefix = self.protocol["done"]
-        self.error_prefix = self.protocol["error"]
-        self.prompt_prefix = self.protocol["prompt"]
-        self.ready_prefix = self.protocol["ready"]
+        self.return_prefix = "__LOCALAI_" + self.protocol_nonce + "_RETURN__|"
+        self.incomplete_prefix = "__LOCALAI_" + self.protocol_nonce + "_INCOMPLETE__|"
+        self.idle_prefix = "__LOCALAI_" + self.protocol_nonce + "_IDLE__|"
+        script = (BOOTSTRAP_PS.replace(DONE_PREFIX, self.protocol["done"])
+                  .replace(ERROR_PREFIX, self.protocol["error"])
+                  .replace(PROMPT_PREFIX, self.protocol["prompt"])
+                  .replace(READY_PREFIX, self.protocol["ready"])
+                  .replace("__LOCALAI_RETURN__|", self.return_prefix)
+                  .replace("__LOCALAI_INCOMPLETE__|", self.incomplete_prefix)
+                  .replace("__LOCALAI_IDLE__|", self.idle_prefix))
         exe = ps_executable()
-        if not Path(exe).exists():
-            self.emit({"type": "error", "text": "找不到 Windows PowerShell 5.1。"})
-            return False
         try:
-            self.proc = subprocess.Popen(
-                [exe, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded_command(BOOTSTRAP_PS.replace(DONE_PREFIX, self.done_prefix).replace(ERROR_PREFIX, self.error_prefix).replace(PROMPT_PREFIX, self.prompt_prefix).replace(READY_PREFIX, self.ready_prefix))],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
+            if not Path(exe).exists():
+                raise FileNotFoundError("找不到 Windows PowerShell 5.1。")
+            proc = subprocess.Popen(
+                [exe, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                 "-OutputFormat", "Text", "-EncodedCommand", _bootstrap_argument(script)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 creationflags=CREATE_NO_WINDOW,
             )
-            self.alive = True
-            self.reader_thread = threading.Thread(target=self._read_loop, daemon=True)
-            self.reader_thread.start()
-            return True
         except Exception as exc:
             self.alive = False
             self.emit({"type": "error", "text": f"PowerShell 启动失败：{exc}"})
             return False
+        self.proc = proc
+        self.alive = True
+        self.reader_thread = threading.Thread(
+            target=self._read_loop, args=(proc, self.protocol, self.return_prefix), daemon=True)
+        self.reader_thread.start()
+        threading.Thread(target=self._monitor, args=(proc,), daemon=True).start()
+        return True
 
     def _write_line(self, line: str):
         with self.write_lock:
             if not self.proc or self.proc.poll() is not None or not self.proc.stdin:
                 raise RuntimeError("PowerShell 会话未运行")
-            self.proc.stdin.write(line + "\n")
+            self.proc.stdin.write((line + "\n").encode("utf-8"))
             self.proc.stdin.flush()
 
-    def execute(self, task_id: str, code: str):
-        self.current_id = task_id
-        self.current_output = []
-        payload = base64.b64encode(code.encode("utf-8")).decode("ascii")
-        self._write_line(f"EXEC|{task_id}|{payload}")
+    def execute(self, task_id: str, code: str, generation=None):
+        with self.lock:
+            if self.channel is not None:
+                raise RuntimeError("已有命令正在执行。")
+            # Never close a live background writer's pipe behind its back.
+            self._readers = {reader for reader in self._readers if reader.is_alive()}
+            if len(self._readers) >= self.max_readers:
+                raise RuntimeError("后台输出管道已达上限，请先结束后台进程后重试。")
+            if not self.alive and self.proc and self.proc.poll() is None:
+                self._retire(self.proc)
+            if not self.alive and not self.start():
+                raise RuntimeError("PowerShell 会话未能恢复。")
+            proc = self.proc
+            try:
+                task = _TaskChannel(proc, task_id)
+            except Exception:
+                # A remote DuplicateHandle may already have succeeded.
+                self.alive = False
+                self._retire(proc)
+                raise
+            task.generation = generation
+            self.channel = task
+            self.current_id = task_id
+            self.current_output = []
+            self.fault = None
+            task.reader = threading.Thread(target=self._read_task, args=(task, self.protocol), daemon=True)
+            try:
+                task.reader.start()
+                self._readers.add(task.reader)
+                target = base64.b64encode(task.target.encode()).decode("ascii")
+                payload = base64.b64encode(code.encode("utf-8")).decode("ascii")
+                self._write_line(f"EXEC|{task.wire_id}|{target}|{payload}")
+            except Exception as exc:
+                if not task.reader.ident:
+                    task.stream.close()
+                self._fail(proc, f"发送任务失败：{exc}", task)
 
-    def send_input(self, text: str, mode: str = "readhost"):
-        payload = base64.b64encode(text.encode("utf-8")).decode("ascii")
+    def send_input(self, text: str, mode: str = "readhost", generation=None):
+        task = self.channel
+        if not task or task.done is not None or task.generation != generation:
+            raise RuntimeError("任务已结束。")
         if mode == "native":
-            self._write_line(text)
+            task.replies.write((text + "\n").encode())
+            task.replies.flush()
         else:
-            self._write_line("INPUT|" + payload)
+            payload = base64.b64encode(text.encode()).decode()
+            with self.lock:
+                if self.channel is not task or task.done is not None:
+                    raise RuntimeError("任务已结束。")
+                self._write_line(f"INPUT|{task.wire_id}|{payload}")
 
     @staticmethod
     def _terminate_process_tree(proc):
         """Stop this session process and its descendants without touching unrelated processes."""
         if not proc or proc.poll() is not None:
             return
+        tree_error = None
         if os.name == "nt":
             try:
                 result = subprocess.run(
@@ -399,220 +1154,306 @@ class PowerShellSession:
                     errors="replace", timeout=10, creationflags=CREATE_NO_WINDOW
                 )
                 if result.returncode == 0:
-                    try:
-                        proc.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        pass
+                    proc.wait(timeout=3)
                     return
-            except Exception:
-                pass
-        try:
+                tree_error = result.stderr.strip() or f"taskkill exit {result.returncode}"
+            except (OSError, subprocess.SubprocessError) as exc:
+                tree_error = str(exc)
+        if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=3)
-        except Exception:
-            pass
+        if tree_error:
+            raise RuntimeError(f"无法确认子进程树已停止：{tree_error}")
 
-    def stop_and_restart(self):
-        old = self.proc
-        self.alive = False
-        self._terminate_process_tree(old)
-        self.emit({"type": "reset", "text": "当前命令已停止，会话已重启；此前变量和目录状态已清空。"})
-        self.start()
+    def _detach(self):
+        task = self.channel
+        self.channel = self.current_id = None
+        if task:
+            task.release()
+        return task
+
+    def stop_and_restart(self, expected_id=None, generation=None):
+        with self.lock:
+            if expected_id is not None and (self.current_id != expected_id or
+                    not self.channel or self.channel.generation != generation):
+                return False
+            old = self.proc
+            self.alive = False
+            task = self._detach()
+            event = {"type": "reset", "id": task.id if task else None,
+                     "text": "会话重启，变量和目录状态已清空。"}
+            try:
+                self._retire(old)
+                # Finish replacing the host before a reset callback can submit B.
+                if not self.start():
+                    raise RuntimeError("新会话未启动。")
+                ok = True
+            except Exception as exc:
+                ok = False
+                event.update(type="capture_failed" if task else "error", text=f"停止或重启失败：{exc}")
+                self.fault = (event["id"], event["text"])
+        try:
+            self.emit(event, task)
+        except Exception as exc:
+            self.fault = (event["id"], f"重启通知失败：{exc}")
+        return ok
 
     def close(self):
-        try:
-            if self.proc and self.proc.poll() is None:
-                try:
-                    self._write_line("QUIT")
-                except Exception:
-                    pass
-                self._terminate_process_tree(self.proc)
-        except Exception:
-            pass
-        self.alive = False
+        with self.lock:
+            self.alive = False
+            self._detach()
+            self._retire(self.proc)
 
-    def _read_loop(self):
-        proc = self.proc
-        buffer = ""
-        native_prompt_shown = False
-        clixml_pending = False
-        clixml_lines = None
-
-        def emit_clixml(xml_text):
-            """Convert redirected Windows PowerShell error-stream CLIXML to readable text."""
+    def _retire(self, proc):
+        if proc is not None:
             try:
-                root = ET.fromstring(xml_text.lstrip("\ufeff"))
-                messages = []
-                for node in root.iter():
-                    if node.attrib.get("N") == "Message" and node.text:
-                        message = node.text.strip()
-                        if message and message not in messages:
-                            messages.append(message)
-                if messages:
-                    for message in messages:
-                        self.current_output.append(message)
-                        self.emit({"type": "output", "text": message})
-                else:
-                    fallback = "PowerShell 返回了错误信息，但未能提取可读文本。"
-                    self.current_output.append(fallback)
-                    self.emit({"type": "output", "text": fallback})
-            except Exception:
-                fallback = "PowerShell 返回了无法解析的 CLIXML 错误信息。"
-                self.current_output.append(fallback)
-                self.emit({"type": "output", "text": fallback})
-
-        def handle_line(raw_line):
-            nonlocal clixml_pending, clixml_lines
-            line = raw_line.rstrip("\r\n")
-
-            # PowerShell errors are emitted as an explicit UTF-8 protocol line,
-            # avoiding the lossy/variable CLIXML stderr transport.
-            if line.startswith(self.error_prefix):
+                self._terminate_process_tree(proc)
+            finally:
                 try:
-                    message = base64.b64decode(line[len(self.error_prefix):], validate=True).decode("utf-8", "replace")
-                except Exception:
-                    message = "无法解码 PowerShell 错误信息。"
-                display = "[错误] " + message
-                self.current_output.append(display)
-                self.emit({"type": "output", "text": display})
-                return
-
-            # Windows PowerShell 5.1 writes a '#< CLIXML' marker to redirected
-            # stderr. Hide the marker itself; if an XML payload follows, decode
-            # its ErrorRecord.Message fields into normal readable output.
-            if clixml_lines is not None:
-                clixml_lines.append(line)
-                xml_text = "\n".join(clixml_lines)
-                if "</Objs>" in xml_text:
-                    emit_clixml(xml_text)
-                    clixml_lines = None
-                return
-            if clixml_pending:
-                stripped = line.lstrip("\ufeff \t")
-                if not stripped:
-                    return
-                if stripped.startswith("<Objs") or stripped.startswith("<?xml"):
-                    clixml_lines = [stripped]
-                    if "</Objs>" in stripped:
-                        emit_clixml(stripped)
-                        clixml_lines = None
-                    return
-                clixml_pending = False
-            if line.strip() == "#< CLIXML":
-                clixml_pending = True
-                return
-
-            if line == self.ready_prefix:
-                self.emit({"type": "ready"})
-                return
-            if line.startswith(self.prompt_prefix):
-                parts = line.split("|", 2)
-                prompt = ""
-                secure = False
-                try:
-                    prompt = base64.b64decode(parts[1]).decode("utf-8", "replace") if len(parts) > 1 else ""
-                    secure = len(parts) > 2 and parts[2] == "1"
-                except Exception:
+                    proc.stdin.close()
+                except BrokenPipeError:
                     pass
-                self.emit({"type": "prompt", "prompt": prompt, "secure": secure, "mode": "readhost"})
-                return
-            if line.startswith(self.done_prefix):
-                parts = line.split("|", 2)
-                task_id = parts[1] if len(parts) > 1 else ""
-                try:
-                    rc = int(parts[2]) if len(parts) > 2 else 1
-                except ValueError:
-                    rc = 1
-                self.emit({"type": "done", "id": task_id, "exit_code": rc})
-                self.current_id = None
-                return
-            if line:
-                self.current_output.append(line)
-                self.emit({"type": "output", "text": line})
 
+    def _fail(self, proc, message, expected=None):
+        with self.lock:
+            if self.proc is not proc or not self.alive:
+                return
+            if expected is not None and self.channel is not expected:
+                return
+            self.alive = False
+            task = self._detach()
+            task_id = task.id if task else None
+            try:
+                self._retire(proc)
+            except Exception as exc:
+                message += f"；清理失败：{exc}"
+            self.fault = (task_id, message)
         try:
-            while proc and proc.stdout:
-                char = proc.stdout.read(1)
-                if char == "":
-                    break
-                buffer += char
-                if not native_prompt_shown and not buffer.startswith(self.prompt_prefix):
-                    if re.search(r"(?i)(\[Y\].*yes|\(Y/N\)|\[Y/N\]|are you sure|do you want to continue|continue\?\s*$|proceed\?\s*$)", buffer):
-                        native_prompt_shown = True
-                        self.emit({"type": "prompt", "prompt": buffer[-180:].strip(), "secure": False, "mode": "native"})
-                if char == "\n":
-                    handle_line(buffer)
-                    buffer = ""
-                    native_prompt_shown = False
-                elif len(buffer) > 100000:
-                    # Avoid unbounded memory if a process emits a very long line.
-                    self.current_output.append(buffer)
-                    self.emit({"type": "output", "text": buffer})
-                    buffer = ""
-                    native_prompt_shown = False
-            if buffer:
-                handle_line(buffer)
-            if clixml_lines is not None:
-                emit_clixml("\n".join(clixml_lines))
-            if self.proc is proc and self.alive:
-                self.alive = False
-                self.emit({"type": "disconnected", "text": "PowerShell 会话已退出。"})
+            self.emit({"type": "capture_failed" if task else "disconnected",
+                       "id": task_id, "text": message}, task)
         except Exception as exc:
-            if self.proc is proc and self.alive:
-                self.alive = False
-                self.emit({"type": "error", "text": f"读取 PowerShell 输出失败：{exc}"})
+            self.fault = (task_id, f"{message}；故障通知失败：{exc}")
 
+    def _monitor(self, proc):
+        # A long-running or interactive task has NO execution deadline. Start
+        # a deadline only after DONE, RETURN or re-entry into the idle loop.
+        while self.alive and self.proc is proc:
+            try:
+                rc = proc.wait(timeout=0.2)
+            except subprocess.TimeoutExpired:
+                task = self.channel
+                if not self.reader_thread.is_alive():
+                    self._fail(proc, "会话读取线程意外退出。")
+                elif (task and task.boundary and not task.dispatching
+                      and time.monotonic() - task.boundary > self.boundary_timeout):
+                    missing = ("DONE 和 RETURN" if task.done is None and not task.returned
+                               else "DONE" if task.done is None else "RETURN")
+                    self._fail(proc, f"任务缺少 {missing} 结束标记。", task)
+                elif task and task.reader and task.reader.ident and not task.reader.is_alive() and task.done is None:
+                    self._fail(proc, "任务读取线程意外退出。", task)
+                continue
+            self._fail(proc, f"PowerShell 意外退出，进程退出码 {rc}。")
+            return
+
+    def _boundary(self, task, done=None):
+        with self.lock:
+            if self.channel is not task:
+                return
+            if done is not None:
+                if done["id"] != task.wire_id:
+                    raise RuntimeError("DONE 任务标识不符。")
+                task.done = dict(done, id=task.id)
+            else:
+                task.returned = True
+                task.release()
+            if task.done is None or not task.returned:
+                task.boundary = task.boundary or time.monotonic()
+                return
+            if task.incomplete:
+                task.done["output_complete"] = False
+            self._detach()
+        try:
+            self.emit(task.done, task)
+        except Exception as exc:
+            message = f"DONE 派发失败：{exc}"
+            self.fault = (task.id, message)
+            try:
+                self.emit({"type": "capture_failed", "id": task.id, "text": message}, task)
+            except Exception as notify_exc:
+                self.fault = (task.id, f"{message}；故障通知失败：{notify_exc}")
+
+    def _read_loop(self, proc, tokens, return_prefix):
+        try:
+            for raw in proc.stdout:
+                if self.proc is not proc or not self.alive:
+                    return
+                line = raw.decode("utf-8", "backslashreplace").rstrip("\r\n")
+                if line == tokens["ready"]:
+                    self.emit({"type": "ready", "epoch": tokens["ready"]})
+                elif line.startswith(self.incomplete_prefix):
+                    with self.lock:
+                        task = self.channel
+                        if task and task.proc is proc and line[len(self.incomplete_prefix):] == task.wire_id:
+                            task.incomplete = True
+                elif line.startswith(self.idle_prefix):
+                    task = self.channel
+                    if task and task.proc is proc and line[len(self.idle_prefix):] == task.wire_id:
+                        with self.lock:
+                            if self.channel is task and task.boundary is None:
+                                task.boundary = time.monotonic()
+                elif line.startswith(return_prefix):
+                    task = self.channel
+                    if task and task.proc is proc and line[len(return_prefix):] == task.wire_id:
+                        self._boundary(task)
+                elif line:
+                    # Startup/host diagnostics have no task owner.
+                    self.emit({"type": "session", "epoch": tokens["ready"], "text": line + "\n"})
+            self._fail(proc, "PowerShell 会话输出管道意外关闭。")
+        except Exception as exc:
+            self._fail(proc, f"读取 PowerShell 会话失败：{exc}")
+        finally:
+            proc.stdout.close()
+
+    def _read_task(self, task, tokens):
+        snapshot = None
+        offset = 0
+
+        def deliver(event):
+            nonlocal snapshot, offset
+            if self.channel is not task or task.done is not None:
+                return
+            if event["type"] == "fallback":
+                # Match each already-rendered message at most once. Do not
+                # duplicate a normal live error or discard repeated records.
+                if snapshot is None:
+                    snapshot = "".join(self.current_output).replace("\r\n", "\n")
+                summary = event["summary"].replace("\r\n", "\n")
+                # Match rendered error lines (PS 5.1 and 7), never arbitrary
+                # stdout, source excerpts or a substring of another message.
+                if summary:
+                    rendered = re.compile(
+                        r"(?m)^(?:[ \t]*\|[ \t]|[^\n:]+ ?:[ \t])" + re.escape(summary) + r"(?=\n|$)")
+                    found = rendered.search(snapshot, offset)
+                    if found:
+                        offset = found.end()
+                        return
+                event = {"type": "output", "text": "[错误] " + event["text"] + "\n"}
+            if event["type"] == "done":
+                snapshot = None
+                self._boundary(task, event)
+                return
+            with self.lock:
+                if self.channel is not task:
+                    return
+                if event["type"] == "output":
+                    self.current_output.append(event["text"])
+            task.dispatching = True
+            try:
+                self.emit(dict(event, id=task.id), task)
+            finally:
+                # A synchronous consumer (e.g. elevated TCP) can stall while
+                # DONE is already buffered. Charge only idle reader time.
+                with self.lock:
+                    if task.boundary:
+                        task.boundary = time.monotonic()
+                    task.dispatching = False
+
+        parser = _OutputParser(tokens, deliver)
+        try:
+            with task.stream:
+                while data := task.stream.read1(16384):
+                    if task.done is None and self.channel is task:
+                        parser.feed(data)
+                    # Keep draining inherited handles after DONE without parsing
+                    # them. A background writer must not block or reach task B.
+                if task.done is None and self.channel is task:
+                    parser.feed(b"", final=True)
+                    if task.done is None:
+                        self._fail(task.proc, "任务输出管道关闭，未收到 DONE。", task)
+        except Exception as exc:
+            self._fail(task.proc, f"任务输出读取或派发失败：{exc}", task)
 
 
 class AdminSessionClient:
     def __init__(self, sock: socket.socket, callback, reader=None):
         self.sock = sock
+        self.generation = None
         self.callback = callback
         self.write_lock = threading.Lock()
         self.file = reader or sock.makefile("r", encoding="utf-8", errors="replace")
         self.alive = True
-        threading.Thread(target=self._read_loop, daemon=True).start()
+        self.current_id = None
+        self.fault = None
+        self.reader_thread = threading.Thread(target=self._read_loop, daemon=True)
+        self.reader_thread.start()
 
     def send(self, payload: dict):
         data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
         with self.write_lock:
             self.sock.sendall(data)
 
-    def execute(self, task_id, code):
-        self.send({"type": "exec", "id": task_id, "code": code})
+    def execute(self, task_id, code, generation=None):
+        self.generation = generation or uuid.uuid4().hex
+        self.current_id = task_id
+        self.fault = None
+        try:
+            self.send({"type": "exec", "id": task_id, "code": code, "generation": self.generation})
+        except OSError as exc:
+            self.current_id = None
+            self.fault = (task_id, f"管理员任务发送失败：{exc}")
+            self.close()
+            raise
 
-    def send_input(self, text, mode="readhost"):
-        self.send({"type": "input", "text": text, "mode": mode})
+    def send_input(self, text, mode="readhost", generation=None):
+        if generation and generation != self.generation:
+            raise RuntimeError("交互任务已过期。")
+        self.send({"type": "input", "text": text, "mode": mode, "generation": self.generation})
 
-    def stop_and_restart(self):
-        self.send({"type": "stop"})
+    def stop_and_restart(self, expected_id=None, generation=None):
+        if expected_id is not None and (self.current_id != expected_id or
+                                        (generation and generation != self.generation)):
+            return False
+        self.send({"type": "stop", "id": expected_id, "generation": self.generation})
+        return True
 
     def close(self):
         try:
             self.send({"type": "close"})
-        except Exception:
+        except OSError:
             pass
         self.alive = False
         try:
-            self.sock.close()
-        except Exception:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
             pass
+        self.sock.close()
 
     def _read_loop(self):
+        message = "管理员会话已断开。"
         try:
             for line in self.file:
-                if not line:
-                    break
-                try:
-                    obj = json.loads(line)
-                    if obj.get("type") == "event":
-                        self.callback(obj.get("event", {}))
-                except Exception:
-                    continue
-        except Exception:
-            pass
-        self.alive = False
-        self.callback({"type": "disconnected", "text": "管理员会话已断开。"})
+                obj = json.loads(line)
+                if obj.get("type") == "event":
+                    event = obj["event"]
+                    if event.get("id") and event.get("generation") != self.generation:
+                        continue
+                    if (event.get("id") == self.current_id and event["type"] in
+                            ("done", "reset", "capture_failed")):
+                        self.current_id = None
+                    self.callback(event)
+        except Exception as exc:
+            message = f"管理员会话读取或派发失败：{exc}"
+        finally:
+            self.alive = False
+            task_id = self.current_id
+            self.current_id = None
+            self.fault = (task_id, message)
+            self.file.close()
+            self.sock.close()
+            try:
+                self.callback({"type": "disconnected", "id": task_id, "text": message, "generation": self.generation})
+            except Exception as exc:
+                self.fault = (task_id, f"{message}；断开通知失败：{exc}")
 
 
 def elevated_helper(host: str, port: int, token: str):
@@ -625,7 +1466,13 @@ def elevated_helper(host: str, port: int, token: str):
     def send(obj):
         data = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
         with write_lock:
-            sock.sendall(data)
+            try:
+                sock.sendall(data)
+            except OSError:
+                # Wake the helper's input loop if the client cannot receive
+                # terminal events. Its finally block retires this host.
+                sock.shutdown(socket.SHUT_RDWR)
+                raise
 
     send({"type": "auth", "token": token})
     ack = reader.readline()
@@ -642,28 +1489,24 @@ def elevated_helper(host: str, port: int, token: str):
         for line in reader:
             if not line:
                 break
-            try:
-                msg = json.loads(line)
-            except Exception:
-                continue
+            msg = json.loads(line)
             kind = msg.get("type")
             try:
                 if kind == "exec":
-                    session.execute(str(msg.get("id", "")), str(msg.get("code", "")))
+                    session.execute(str(msg.get("id", "")), str(msg.get("code", "")), msg.get("generation"))
                 elif kind == "input":
-                    session.send_input(str(msg.get("text", "")), str(msg.get("mode", "readhost")))
+                    session.send_input(str(msg.get("text", "")), str(msg.get("mode", "readhost")), msg.get("generation"))
                 elif kind == "stop":
-                    session.stop_and_restart()
+                    session.stop_and_restart(msg.get("id"), msg.get("generation"))
                 elif kind == "close":
                     break
             except Exception as exc:
-                send({"type": "event", "event": {"type": "error", "text": str(exc)}})
+                send({"type": "event", "event": {"type": "capture_failed",
+                      "id": msg.get("id") or session.current_id, "generation": msg.get("generation"), "text": str(exc)}})
     finally:
         session.close()
-        try:
-            sock.close()
-        except Exception:
-            pass
+        reader.close()
+        sock.close()
 
 
 class LocalAIStudio(tk.Tk):
@@ -684,6 +1527,10 @@ class LocalAIStudio(tk.Tk):
         self.admin_listener_thread = None
         self.admin_waiting = False
         self.current_task = None
+        self._session_keys = {}
+        self._pending_delivery = {}
+        self._task_owner = None
+        self.last_output_complete = None
         self.current_output = []
         self.last_result = ""
         self.prompt_mode = None
@@ -695,7 +1542,10 @@ class LocalAIStudio(tk.Tk):
         self._setup_style()
         self._build_shell()
         self.show_page("overview")
-        self.normal_session = PowerShellSession(lambda event: self._session_event("normal", event))
+        # Only the Tk owner thread registers timers. Workers enqueue Python data.
+        self.pending = queue.Queue()
+        self.after(15, self._drain_ui)
+        self.normal_session = PowerShellSession(self._session_callback("normal"))
         self.after(250, self.refresh_environment)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -877,6 +1727,7 @@ class LocalAIStudio(tk.Tk):
             selectbackground="#bfe9e3", selectforeground="#17212f",
             relief="flat", padx=10, pady=10, borderwidth=0
         )
+        self._init_screen()
         self.output_text.grid(row=0, column=0, sticky="nsew")
         out_scroll = ttk.Scrollbar(right, orient="vertical", command=self.output_text.yview)
         out_scroll.grid(row=0, column=1, sticky="ns")
@@ -1152,7 +2003,7 @@ class LocalAIStudio(tk.Tk):
                 results["ffmpeg"] = ("检查失败", str(exc), False)
         else:
             results["ffmpeg"] = ("未配置", "请在设置中选择 ffmpeg.exe", False)
-        self.after(0, lambda: self._apply_environment(results))
+        self.pending.put((self._apply_environment, (results,)))
 
     def _apply_environment(self, results):
         for key, (status, detail, ok) in results.items():
@@ -1218,9 +2069,9 @@ class LocalAIStudio(tk.Tk):
             client.sendall((json.dumps({"ok": True}) + "\n").encode("utf-8"))
             client.settimeout(None)
             connected = True
-            self.after(0, lambda: self._admin_connected(client, reader))
+            self.pending.put((self._admin_connected, (client, reader)))
         except Exception as exc:
-            self.after(0, lambda e=str(exc): self._admin_failed(e))
+            self.pending.put((self._admin_failed, (str(exc),)))
         finally:
             if server:
                 try:
@@ -1236,7 +2087,7 @@ class LocalAIStudio(tk.Tk):
 
     def _admin_connected(self, client, reader):
         self.admin_waiting = False
-        self.admin_session = AdminSessionClient(client, lambda event: self._session_event("admin", event), reader=reader)
+        self.admin_session = AdminSessionClient(client, self._session_callback("admin"), reader=reader)
         self.session_var.set("管理员权限")
         self.active_session = "admin"
         self.session_status.configure(text="管理员会话已连接", fg="#159b79")
@@ -1247,39 +2098,150 @@ class LocalAIStudio(tk.Tk):
         self.session_status.configure(text="普通权限会话", fg="#159b79")
         messagebox.showwarning("管理员权限未开启", error)
 
-    def _session_event(self, which, event):
-        self.after(0, lambda: self._handle_session_event(which, event))
+    def _drain_ui(self):
+        deadline = time.perf_counter() + 0.008
+        try:
+            for _ in range(64):
+                try:
+                    fn, args = self.pending.get_nowait()
+                except queue.Empty:
+                    break
+                fn(*args)
+                if time.perf_counter() >= deadline:
+                    break
+        finally:
+            self.after(15 if self.pending.empty() else 1, self._drain_ui)
+
+    def _session_callback(self, which):
+        # A replacement connection can have callbacks pending in Tk from its predecessor.
+        key = object()
+        self._session_keys[which] = key
+        # A lingering reader must not keep the Tk interpreter alive until
+        # destruction on the reader thread.
+        owner = weakref.ref(self)
+
+        def post(event):
+            app = owner()
+            if app is not None:
+                app._session_event(which, event, key)
+        return post
+
+    def _session_event(self, which, event, key):
+        if self._session_keys.get(which) is not key:
+            return
+        if event["type"] in ("output", "prompt", "done", "capture_failed") and not event.get("id"):
+            raise RuntimeError("任务事件缺少所属任务标识。")
+        # A queued callback belongs to the task that was active at enqueue time.
+        pending = self._pending_delivery
+        receipt = object()
+        task = self.current_task
+        if task and task["session"] == which and task["id"] == event.get("id"):
+            if task.get("generation") and task["generation"] != event.get("generation"):
+                return
+            pending[receipt] = time.monotonic()
+
+        def dispatch():
+            pending.pop(receipt, None)
+            if self._session_keys.get(which) is not key:
+                return
+            if which == "normal" and "epoch" in event:
+                if self.normal_session.protocol["ready"] != event["epoch"]:
+                    return
+            try:
+                if task and self.current_task is task and event["type"] == "done" and pending:
+                    if task["session"] == which and task["id"] == event["id"]:
+                        raise RuntimeError("结束前有输出事件未送达。")
+                self._handle_session_event(which, event)
+            except Exception as exc:
+                if task and self.current_task is task and task["session"] == which and task["id"] == event.get("id"):
+                    self._delivery_failed(f"输出事件处理失败：{exc}")
+                else:
+                    raise
+        self.pending.put((dispatch, ()))
+
+    def _delivery_failed(self, reason):
+        task_id = self.current_task["id"]
+        owner = self._task_owner
+        if owner and owner.current_id == task_id:
+            try:
+                generation = self.current_task.get("generation")
+                if generation:
+                    owner.stop_and_restart(task_id, generation)
+                else:
+                    owner.stop_and_restart(task_id)
+            except Exception as exc:
+                reason += f"；重启失败：{exc}"
+        self._finish_task(None, forced=True, diagnostic=reason)
+
+    def _watch_task(self, task_id, ended_at=None, generation=None):
+        """Main-thread safety net if the reader or its terminal callback fails."""
+        task = self.current_task
+        if not task or task["id"] != task_id or (generation and task.get("generation") != generation):
+            return
+        # Rendering backlog is not evidence of missing events.
+        if not self.pending.empty():
+            self.after(250, self._watch_task, task_id, None, generation)
+            return
+        owner = self._task_owner
+        fault = owner.fault
+        if fault and fault[0] == task_id:
+            self._finish_task(None, forced=True, diagnostic=fault[1])
+            return
+        oldest = next(iter(self._pending_delivery.values()), None)
+        if oldest is not None and time.monotonic() - oldest > 10:
+            self._delivery_failed("输出或输入提示事件未送达。")
+            return
+        if not owner.alive or owner.current_id != task_id:
+            # A terminal callback may already be scheduled. Do not infer success
+            # from the process state if the UI never received that callback.
+            if ended_at is None:
+                ended_at = time.monotonic()
+            elif time.monotonic() - ended_at >= 2:
+                self._finish_task(None, forced=True, diagnostic="任务结束事件未送达。")
+                return
+        self.after(250, self._watch_task, task_id, ended_at, generation)
 
     def _handle_session_event(self, which, event):
         etype = event.get("type")
+        task = self.current_task
+        # Transport events have a mandatory task ID. The raw parser can also
+        # be consumed synchronously without transport metadata.
+        matches = bool(task and task["session"] == which and task["id"] == event.get("id")
+                       and (not task.get("generation") or task["generation"] == event.get("generation")))
+        if etype == "output" and "id" not in event:
+            matches = bool(task and task["session"] == which and not vars(self).get("_task_owner"))
+        if etype in ("output", "prompt", "done", "reset", "capture_failed") and not matches:
+            return
         if etype == "ready":
-            if which == "normal":
+            if which == "normal" and self.active_session == "normal":
                 self.session_status.configure(text="普通权限会话已连接", fg="#159b79")
         elif etype == "output":
             text = event.get("text", "")
-            self._append_output(text + "\n")
-            if self.current_task and self.current_task.get("session") == which:
-                self.current_output.append(text)
+            self.current_output.append(text)
+            self._append_output(text.replace("\r\n", "\n"))
         elif etype == "prompt":
             self._show_prompt(event.get("prompt", "请输入内容："), bool(event.get("secure")), event.get("mode", "readhost"))
         elif etype == "done":
-            if self.current_task and self.current_task.get("id") == event.get("id"):
-                self._finish_task(int(event.get("exit_code", 1)))
+            if event.get("output_complete", True):
+                self._finish_task(int(event["exit_code"]))
+            else:
+                self._finish_task(int(event["exit_code"]), forced=True,
+                                  diagnostic="后台活动导致输入或输出被隔离，无法确认结果完整。")
         elif etype == "reset":
-            self._append_output("\n[会话已重启] " + event.get("text", "") + "\n")
-            if self.current_task:
-                self._finish_task(130, forced=True)
+            self._finish_task(130, forced=True, diagnostic=event["text"], stopped=True)
+        elif etype == "capture_failed":
+            self._finish_task(None, forced=True, diagnostic=event["text"])
         elif etype == "disconnected":
+            if matches:
+                self._finish_task(None, forced=True, diagnostic=event["text"])
             self._append_output("\n[会话断开] " + event.get("text", "") + "\n")
-            if self.current_task and self.current_task.get("session") == which:
-                self._finish_task(1, forced=True)
             if which == "admin":
                 self.admin_session = None
                 self.active_session = "normal"
                 self.session_var.set("普通权限")
                 self.session_status.configure(text="管理员会话已断开", fg="#b7791f")
-        elif etype == "error":
-            self._append_output("\n[错误] " + event.get("text", "") + "\n")
+        elif etype in ("error", "session"):
+            self._append_output("\n[会话] " + event.get("text", "") + "\n")
 
     def _current_session(self):
         if self.active_session == "admin":
@@ -1293,12 +2255,16 @@ class LocalAIStudio(tk.Tk):
         if not code:
             return
         session = self._current_session()
-        if not session or not getattr(session, "alive", True):
+        if not session or (self.active_session == "admin" and not session.alive):
             messagebox.showwarning("终端未就绪", "当前 PowerShell 会话尚未连接，请稍后重试或重新启动软件。")
             return
         task_id = uuid.uuid4().hex[:12]
+        generation = uuid.uuid4().hex
+        self._task_owner = session
+        self._pending_delivery = {}
         self.current_task = {
             "id": task_id,
+            "generation": generation,
             "session": self.active_session,
             "session_label": "管理员权限" if self.active_session == "admin" else "普通权限",
             "command": code,
@@ -1314,36 +2280,52 @@ class LocalAIStudio(tk.Tk):
         self.run_button.configure(state="disabled")
         self.paste_button.configure(state="disabled")
         self.clear_input_button.configure(state="disabled")
-        self._append_output(f"\nPS> {code}\n")
         try:
-            session.execute(task_id, code)
+            self._append_output(f"\nPS> {code}\n")
+            session.execute(task_id, code, generation)
+            self.after(250, self._watch_task, task_id, None, generation)
         except Exception as exc:
-            self._append_output(f"[执行失败] {exc}\n")
-            self._finish_task(1, forced=True)
+            self._delivery_failed(f"任务发送失败：{exc}")
 
-    def _finish_task(self, exit_code: int, forced=False):
-        if not self.current_task:
-            return
+    def _finish_task(self, exit_code, forced=False, diagnostic="", stopped=False):
         task = self.current_task
+        if not task:
+            return
+        # Consume the task once, before any Tk call can re-enter the handler.
+        self.current_task = None
+        task.pop("generation", None)
+        self._task_owner = None
+        self._pending_delivery = {}
+        self.prompt_mode = None
         elapsed = time.perf_counter() - task["started_perf"]
+        if forced:
+            status = "stopped" if stopped else "capture_failed"
+            label = "已停止" if stopped else "采集失败"
+        else:
+            status = "success" if exit_code == 0 else "failed"
+            label = "成功" if exit_code == 0 else f"失败（退出码 {exit_code}）"
+        output = "".join(self.current_output)
+        if forced:
+            output += f"\n[输出未完整交付] {diagnostic}\n"
         task.update({
             "end": datetime.now().astimezone().isoformat(timespec="seconds"),
             "elapsed_seconds": round(elapsed, 3),
             "exit_code": exit_code,
-            "status": "success" if exit_code == 0 else "stopped" if exit_code == 130 else "failed",
-            "output": "\n".join(self.current_output),
+            "status": status,
+            "output": output,
         })
-        self._save_report(task)
-        self.last_result = task.get("output", "") + f"\n\n[执行状态：{task['status']}；退出码：{exit_code}；耗时：{elapsed:.2f}s]"
-        self.current_task = None
-        self.prompt_mode = None
-        self.prompt_frame.grid_remove()
+        self.last_output_complete = not forced
+        code = "未知" if exit_code is None else exit_code
+        self.last_result = output + f"\n\n[执行状态：{status}；退出码：{code}；耗时：{elapsed:.2f}s]"
         self.input_text.configure(state="normal")
         self.run_button.configure(state="normal")
         self.paste_button.configure(state="normal")
         self.clear_input_button.configure(state="normal")
-        label = "成功" if exit_code == 0 else "已停止" if exit_code == 130 else f"失败（退出码 {exit_code}）"
-        self.task_status.configure(text=f"{label} · {elapsed:.2f}s", fg="#159b79" if exit_code == 0 else "#b54747")
+        self.prompt_frame.grid_remove()
+        self.task_status.configure(text=f"{label} · {elapsed:.2f}s", fg="#159b79" if status == "success" else "#b54747")
+        self._save_report(task)
+        if forced:
+            self._append_output(f"\n[输出未完整交付] {diagnostic}\n")
         self._append_output(f"\n[执行{label}，耗时 {elapsed:.2f}s]\n")
 
     def _save_report(self, task):
@@ -1410,9 +2392,9 @@ class LocalAIStudio(tk.Tk):
         if not self.current_task or not self.prompt_mode:
             return "break"
         value = self.prompt_entry.get()
-        session = self.admin_session if self.current_task.get("session") == "admin" else self.normal_session
+        session = self._task_owner
         try:
-            session.send_input(value, self.prompt_mode)
+            session.send_input(value, self.prompt_mode, self.current_task["generation"])
             # Do not add interactive input to output or history.
             self.prompt_entry.delete(0, "end")
             self.prompt_frame.grid_remove()
@@ -1423,69 +2405,138 @@ class LocalAIStudio(tk.Tk):
         return "break"
 
     def stop_session(self):
-        if not self.current_task:
+        task = self.current_task
+        session = self._task_owner if task else self._current_session()
+        if not task:
             if not messagebox.askyesno("重启会话", "当前没有运行中的命令。确定重启当前终端会话吗？会清空变量和目录状态。"):
                 return
         else:
             if not messagebox.askyesno("停止命令", "将中断当前命令并重启会话。此前定义的变量、函数和当前目录状态会丢失。继续吗？"):
                 return
-        session = self._current_session()
-        if session:
+        # Confirmation runs a nested Tk loop. The task may already have ended.
+        if session and task is self.current_task:
             try:
-                session.stop_and_restart()
+                session.stop_and_restart(task["id"] if task else None, task.get("generation") if task else None)
             except Exception as exc:
                 self._append_output(f"[停止失败] {exc}\n")
 
+    # Keep the transcript in RAM only, independent of Tk clipping and history.
+    _transcript_limit = 16 * 1024 * 1024
+
+    def _init_screen(self):
+        self._transcript = io.StringIO()
+        self._screen = ""
+        self._rendered = self._column = 0
+        self._render_timer = None
+        self.output_text.bind("<Map>", self._schedule_render, add="+")
+
     def _append_output(self, text):
-        self.output_text.configure(state="normal")
-        self.output_text.insert("end", text)
+        if self._transcript is not None:
+            if self._transcript.tell() + len(text) <= self._transcript_limit:
+                self._transcript.write(text)
+            else:
+                # Never offer a truncated transcript as a successful full copy.
+                self._transcript.close()
+                self._transcript = None
+        self._screen += text
+        if len(self._screen) > 250000:
+            self._screen = "[较早的屏幕输出已裁剪]\n" + self._screen[-200000:]
+            self._rendered = self._column = 0
+        self._schedule_render()
+
+    def _schedule_render(self, _event=None):
+        if self._render_timer is None and self.output_text.winfo_viewable():
+            self._render_timer = self.after(20, self._render_screen)
+
+    def _render_screen(self):
+        self._render_timer = None
+        widget = self.output_text
+        if not widget.winfo_viewable() or self._rendered == len(self._screen):
+            return
+        # Tk's wrapped layout of a single huge logical line can block for
+        # seconds. Only the view gets tagged breaks, never task or copy data.
+        text = self._screen[self._rendered:]
+        pieces = []
+        pos = segment = 0
+        for newline in re.finditer(r"\n|\Z", text):
+            end = newline.start()
+            while self._column + end - pos > 1024:
+                cut = pos + 1024 - self._column
+                pieces.extend((text[segment:cut], (), "\n", ("display-break",)))
+                segment = pos = cut
+                self._column = 0
+            self._column = 0 if end < len(text) else self._column + end - pos
+            pos = newline.end()
+        if segment < len(text):
+            pieces.extend((text[segment:], ()))
+        widget.configure(state="normal")
         try:
-            char_count = self.output_text.count("1.0", "end-1c", "chars")[0]
-            if char_count > 250000:
-                excess = char_count - 200000
-                self.output_text.delete("1.0", f"1.0 + {excess} chars")
-                self.output_text.insert("1.0", "[较早的屏幕输出已裁剪；历史记录（如已启用）保留完整任务记录。]\n")
-        except (tk.TclError, TypeError, IndexError):
-            pass
-        self.output_text.see("end")
-        self.output_text.configure(state="disabled")
+            if not self._rendered:
+                widget.delete("1.0", "end")
+            if pieces:
+                widget.insert("end", *pieces)
+            self._rendered = len(self._screen)
+            widget.see("end")
+        finally:
+            widget.configure(state="disabled")
+
+    def _selection_text(self, widget, start, end):
+        if widget is not vars(self).get("output_text"):
+            return widget.get(start, end)
+        parts = []
+        while gap := widget.tag_nextrange("display-break", start, end):
+            parts.append(widget.get(start, gap[0]))
+            start = gap[1]
+        parts.append(widget.get(start, end))
+        return "".join(parts)
+
+    def _cancel_auto_copy(self):
+        job = vars(self).get("_auto_copy_job")
+        if job is not None:
+            self._auto_copy_job = None
+            self.after_cancel(job)
+
+    def _copy_text(self, label, text, silent=False):
+        try:
+            set_system_clipboard_text(text)
+        except Exception as exc:
+            self.task_status.configure(text=f"复制失败 · {exc}", fg="#b54747")
+            if not silent:
+                messagebox.showerror("复制失败", str(exc))
+            return False
+        if not silent:
+            self.task_status.configure(text=_copy_feedback(label, text), fg="#159b79")
+        return True
 
     def copy_current_result(self):
-        text = "\n".join(self.current_output) if self.current_task else self.last_result
-        if not text:
+        self._cancel_auto_copy()
+        if self.current_task:
+            messagebox.showinfo("正在执行", "请等待任务结束后再复制本次结果。")
+            return
+        if not self.last_result:
             messagebox.showinfo("暂无结果", "当前没有可复制的本次任务结果。")
             return
-        try:
-            set_system_clipboard_text(text)
-            self.task_status.configure(text="本次结果已复制并验证", fg="#159b79")
-        except Exception as exc:
-            self.task_status.configure(text="复制失败", fg="#b54747")
-            messagebox.showerror("复制失败", f"无法可靠写入系统剪贴板：{exc}")
+        if not self.last_output_complete:
+            messagebox.showwarning("输出不完整", "任务已停止或输出采集失败，无法复制完整的本次结果。")
+            return
+        self._copy_text("本次结果", self.last_result)
 
     def _copy_selection(self, widget, silent=False):
-        try:
-            selection = widget.tag_ranges("sel")
-            if not selection:
-                return False
-            text = widget.get(selection[0], selection[1])
-            if not text:
-                return False
-            set_system_clipboard_text(text)
-            if not silent:
-                self.task_status.configure(text="选中内容已复制并验证", fg="#159b79")
-            return True
-        except Exception as exc:
-            if not silent:
-                self.task_status.configure(text="复制失败", fg="#b54747")
-                messagebox.showerror("复制失败", f"无法可靠写入系统剪贴板：{exc}")
+        self._cancel_auto_copy()
+        selection = widget.tag_ranges("sel")
+        if not selection:
             return False
+        text = self._selection_text(widget, selection[0], selection[1])
+        return bool(text) and self._copy_text("选中内容", text, silent)
 
     def _output_selection_released(self, _event=None):
-        # Let Tk finish updating the selection before copying it.
-        try:
-            self.after_idle(lambda: self._copy_selection(self.output_text, silent=True))
-        except tk.TclError:
-            pass
+        self._cancel_auto_copy()
+
+        def copy_if_selected():
+            self._auto_copy_job = None
+            self._copy_selection(self.output_text, silent=True)
+
+        self._auto_copy_job = self.after_idle(copy_if_selected)
 
     def _copy_output_shortcut(self, _event=None):
         self._copy_selection(self.output_text)
@@ -1508,19 +2559,25 @@ class LocalAIStudio(tk.Tk):
             messagebox.showinfo("没有选中内容", "请先在输出区域拖动鼠标选中需要复制的文本或单行。")
 
     def copy_result(self):
-        # Copy the complete text currently visible in the output panel.
-        text = self.output_text.get("1.0", "end-1c")
-        try:
-            set_system_clipboard_text(text)
-            self.task_status.configure(text="结果已复制并验证", fg="#159b79")
-        except Exception as exc:
-            self.task_status.configure(text="复制失败", fg="#b54747")
-            messagebox.showerror("复制失败", f"无法可靠写入系统剪贴板：{exc}")
+        self._cancel_auto_copy()
+        if self._transcript is None:
+            messagebox.showerror("无法复制全部输出", f"完整输出超过 {self._transcript_limit:,} 个字符。为避免遗漏，本次未复制。清空输出后可重新采集。")
+            return
+        text = self._transcript.getvalue()
+        if not text:
+            messagebox.showinfo("暂无输出", "清空后尚无终端输出。")
+            return
+        self._copy_text("全部输出", text)
 
     def clear_output(self):
         if self.current_task:
             messagebox.showinfo("正在执行", "命令执行期间不能清空输出。")
             return
+        self._cancel_auto_copy()
+        self._transcript = io.StringIO()
+        self.last_output_complete = None
+        self._screen = ""
+        self._rendered = self._column = 0
         self.output_text.configure(state="normal")
         self.output_text.delete("1.0", "end")
         self.output_text.configure(state="disabled")
@@ -1630,6 +2687,7 @@ class LocalAIStudio(tk.Tk):
                 continue
 
     def copy_selected_report(self):
+        self._cancel_auto_copy()
         selected = self.history_tree.selection()
         if not selected:
             messagebox.showinfo("请选择记录", "请先选择一条历史记录。")
@@ -1640,21 +2698,22 @@ class LocalAIStudio(tk.Tk):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             text = f"命令：\n{data.get('command','')}\n\n执行结果：\n{data.get('output','')}\n\n状态：{data.get('status')}，退出码：{data.get('exit_code')}"
-            set_system_clipboard_text(text)
-            messagebox.showinfo("已复制", "报告内容已写入并验证系统剪贴板。")
         except Exception as exc:
             messagebox.showerror("读取失败", str(exc))
+            return
+        if self._copy_text("记录", text):
+            messagebox.showinfo("已复制", _copy_feedback("记录", text))
 
     def on_close(self):
-        try:
-            if self.normal_session:
-                self.normal_session.close()
-            if self.admin_session:
-                self.admin_session.close()
-            if self.admin_listener:
-                self.admin_listener.close()
-        except Exception:
-            pass
+        errors = []
+        for resource in (self.normal_session, self.admin_session, self.admin_listener):
+            if resource:
+                try:
+                    resource.close()
+                except Exception as exc:
+                    errors.append(str(exc))
+        if errors:
+            messagebox.showwarning("会话清理未完成", "\n".join(errors))
         self.destroy()
 
 
