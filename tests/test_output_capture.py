@@ -270,6 +270,8 @@ class HostTests(unittest.TestCase):
 
     def test_persistent_state(self):
         with tempfile.TemporaryDirectory() as folder:
+            # Windows TEMP may contain an 8.3 alias; Get-Location expands it.
+            folder = str(Path(folder).resolve(strict=True))
             escaped = folder.replace("'", "''")
             self.execute(f"$lasVar=753; function Get-LasValue {{ $lasVar }}; Push-Location -LiteralPath '{escaped}'")
             try:
@@ -281,7 +283,7 @@ class HostTests(unittest.TestCase):
     def test_read_host(self):
         self.assertEqual(self.execute('[Console]::Write("前"); $a=Read-Host "问题"; [Console]::Write($a)',
                                       prompt=("readhost", False, "中文😀")), "前中文😀")
-        self.assertEqual(self.execute('$a=Read-Host "问题" -AsSecureString; [Console]::Write($a.Length)',
+        self.assertEqual(self.execute('$a=Read-Host "问题" -AsSecureString; if ($a -isnot [Security.SecureString]) { throw "wrong type" }; [Console]::Write($a.Length)',
                                       prompt=("readhost", True, "abc")), "3")
 
     def test_native_prompt(self):

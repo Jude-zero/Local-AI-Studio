@@ -610,7 +610,10 @@ function global:Read-Host {
     [Console]::Out.Flush()
     $value = [LocalAIOutput]::ReadReply($__LOCALAI_TaskId)
     if ($AsSecureString) {
-        return ConvertTo-SecureString -String $value -AsPlainText -Force
+        # Avoid Desktop's Security module autoload during an active prompt.
+        $secure = [System.Security.SecureString]::new()
+        foreach ($character in $value.ToCharArray()) { $secure.AppendChar($character) }
+        return $secure
     }
     return $value
 }
