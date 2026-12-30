@@ -386,8 +386,16 @@ public sealed class LocalAIOutput : IDisposable {
         public override string ReadLine() { return Current.ReadLine(); }
     }
     static readonly InputRouter consoleInput = new InputRouter();
+    // Framework retires and recreates pool infrastructure when idle. Keep
+    // it initialized for this host, registering only actual pool callbacks.
+    // No task context exists here. PoolBusy still blocks active user work.
+    static readonly System.Threading.Timer poolPulse;
+    static void ObserveWorker(object state) {
+        lock (gate) hostThreads.Add(GetCurrentThreadId());
+    }
     static LocalAIOutput() {
         Console.SetIn(consoleInput);
+        if (win) poolPulse = new System.Threading.Timer(ObserveWorker, null, 0, 250);
         HasExtraThreads(true);
     }
 
@@ -631,27 +639,6 @@ function __LOCALAI_WriteError($record, $fallback = $false) {
     [Console]::Out.WriteLine($prefix + $payload)
 }
 
-# Desktop's first Out-Default error display starts a persistent CLR thread.
-# Initialize the actual console formatter before freezing the host thread set.
-if ($PSVersionTable.PSEdition -eq 'Desktop') {
-    $__LOCALAI_StartupOut = [Console]::Out
-    $__LOCALAI_StartupErr = [Console]::Error
-    $__LOCALAI_Probe = [IO.StringWriter]::new()
-    try {
-        [Console]::SetOut($__LOCALAI_Probe)
-        [Console]::SetError($__LOCALAI_Probe)
-        & { Write-Error 'LocalAI startup probe' -ErrorId LocalAIStartupProbe } 2>&1 | Microsoft.PowerShell.Core\Out-Default
-    } finally {
-        [Console]::SetOut($__LOCALAI_StartupOut)
-        [Console]::SetError($__LOCALAI_StartupErr)
-    }
-    if ($Error.Count -and $Error[0].FullyQualifiedErrorId -like 'LocalAIStartupProbe*') {
-        $Error.RemoveAt(0)
-    } else {
-        [Console]::Error.WriteLine($__LOCALAI_Probe.ToString())
-    }
-    $__LOCALAI_Probe.Dispose()
-}
 $ProgressPreference = $__LOCALAI_StartupProgress
 [Console]::Out.WriteLine('__LOCALAI_READY__')
 [Console]::Out.Flush()
