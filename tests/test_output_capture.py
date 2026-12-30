@@ -248,7 +248,8 @@ class HostTests(unittest.TestCase):
     def test_interleaved_errors_and_recovery(self):
         text = self.execute('"FIRST"; Write-Error "错误-甲"; "SECOND"; Write-Error "错误-乙"; "LAST"', 1)
         offsets = [text.index(word) for word in ("FIRST", "错误-甲", "SECOND", "错误-乙", "LAST")]
-        self.assertEqual(offsets, sorted(offsets))
+        self.assertEqual(offsets, sorted(offsets), text[:2200])
+        self.assertNotIn("$global:LASTEXITCODE", text)
         self.assertIn("异常", self.execute('throw "异常"', 1))
         self.assertEqual(self.execute('[Console]::Write("recovered")'), "recovered")
 

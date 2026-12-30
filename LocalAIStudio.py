@@ -628,6 +628,12 @@ function __LOCALAI_WriteError($record, $fallback = $false) {
     [Console]::Out.WriteLine($prefix + $payload)
 }
 
+# Start Windows PowerShell's native pipeline before the immutable thread
+# baseline. Never add unknown threads to that baseline after user code runs.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    & "$env:SystemRoot\System32\cmd.exe" /d /c exit 0 | Microsoft.PowerShell.Core\Out-Default
+    $null = [pscustomobject]@{Value=0} | Out-String
+}
 $ProgressPreference = $__LOCALAI_StartupProgress
 [Console]::Out.WriteLine('__LOCALAI_READY__')
 [Console]::Out.Flush()
@@ -660,7 +666,7 @@ while ($true) {
             # Out-Default ends formatting per EXEC and allows native console I/O.
             # Capture status inside the block, before the formatter can change it.
             $__LOCALAI_Failure = $null
-            $__LOCALAI_Run = {
+            function __LOCALAI_Run {
                 try {
                     Invoke-Expression -Command $code
                     $__LOCALAI_Ok = $?
@@ -692,7 +698,7 @@ while ($true) {
                     }
                 }
             }
-            . $__LOCALAI_Run 2>&1 | Microsoft.PowerShell.Core\Out-Default
+            . __LOCALAI_Run 2>&1 | Microsoft.PowerShell.Core\Out-Default
             # Keep the baseline $Error fallback for non-rendered records (e.g.
             # SilentlyContinue). Send these in chronological order, before DONE.
             $__LOCALAI_New = [System.Collections.Generic.Stack[object]]::new()
