@@ -628,6 +628,7 @@ function __LOCALAI_WriteError($record, $fallback = $false) {
     [Console]::Out.WriteLine($prefix + $payload)
 }
 
+$ProgressPreference = $__LOCALAI_StartupProgress
 [Console]::Out.WriteLine('__LOCALAI_READY__')
 [Console]::Out.Flush()
 while ($true) {
@@ -952,7 +953,10 @@ class _OutputParser:
 def _bootstrap_argument(script):
     # Windows CreateProcess limits the entire command line to 32767 UTF-16 units.
     payload = base64.b64encode(gzip.compress(script.encode("utf-8"))).decode("ascii")
-    return encoded_command(
+    # Windows PowerShell serializes module autoload progress as CLIXML under
+    # -EncodedCommand. Use an ASCII command and quiet only startup progress.
+    return (
+        "$__LOCALAI_StartupProgress=$ProgressPreference;$ProgressPreference='SilentlyContinue';"
         f"$bytes=[Convert]::FromBase64String('{payload}');"
         "$stream=[IO.Compression.GZipStream]::new([IO.MemoryStream]::new($bytes),"
         "[IO.Compression.CompressionMode]::Decompress);"
@@ -1066,7 +1070,7 @@ class PowerShellSession:
                 raise FileNotFoundError("找不到 Windows PowerShell 5.1。")
             proc = subprocess.Popen(
                 [exe, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                 "-OutputFormat", "Text", "-EncodedCommand", _bootstrap_argument(script)],
+                 "-OutputFormat", "Text", "-Command", _bootstrap_argument(script)],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 creationflags=CREATE_NO_WINDOW,
             )
