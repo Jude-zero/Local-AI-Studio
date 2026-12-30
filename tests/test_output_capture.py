@@ -167,6 +167,45 @@ class HostTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.events = queue.Queue()
+        if os.name == 'nt':
+            diag = r"""
+    [DllImport("kernel32.dll")] static extern SafeFileHandle OpenThread(uint rights,bool inherit,int id);
+    [DllImport("ntdll.dll")] static extern int NtQueryInformationThread(SafeFileHandle t,int c,out IntPtr p,int size,IntPtr n);
+    static string details = "";
+    static int seq, drainId;
+    static void Trace() {
+        seq++;
+        if (seq==1) details += "drain=" + drainId;
+        if (seq==13) {
+            using(var go=new System.Threading.ManualResetEvent(false)){
+                System.Threading.ThreadPool.UnsafeQueueUserWorkItem(_=> { details+=" worker="+GetCurrentThreadId(); go.Set(); },null);
+                go.WaitOne();
+            }
+        }
+        details += " #" + seq + " pool=" + PoolBusy() + " retired=" + retired;
+        using (var proc = System.Diagnostics.Process.GetCurrentProcess()) {
+            foreach (System.Diagnostics.ProcessThread t in proc.Threads) {
+                if (seq>1 && seq!=13 && hostThreads.Contains(t.Id)) continue;
+                using (var h = OpenThread(64,false,t.Id)) {
+                    IntPtr p;
+                    if (NtQueryInformationThread(h,9,out p,IntPtr.Size,IntPtr.Zero)!=0) continue;
+                    foreach (System.Diagnostics.ProcessModule m in proc.Modules) {
+                        long d=p.ToInt64()-m.BaseAddress.ToInt64();
+                        if (d>=0 && d<m.ModuleMemorySize) details += " " + t.Id + "/" + m.ModuleName + "+" + d.ToString("X") + "/" + t.ThreadState;
+                    }
+                }
+            }
+        }
+    }
+"""
+            script = studio.BOOTSTRAP_PS.replace("static int retired,", diag + "static int retired,").replace(
+                "byte[] buffer = new byte[8192]", "drainId=GetCurrentThreadId(); byte[] buffer = new byte[8192]").replace(
+                "uncertain = HasExtraThreads", "Trace(); uncertain = HasExtraThreads").replace(
+                'Idle("已隔离', 'Idle(details + "已隔离')
+            script = script.replace('public static void Idle', 'public static string TraceLog() {return details;} public static void Idle')
+            patcher = patch.object(studio, 'BOOTSTRAP_PS', script)
+            patcher.start()
+            cls.addClassCleanup(patcher.stop)
         # Never substitute PowerShell Core for Windows PowerShell on Windows.
         with patch.object(studio, "ps_executable", return_value=HOST):
             cls.session = studio.PowerShellSession(cls.events.put)
@@ -287,6 +326,8 @@ class HostTests(unittest.TestCase):
                                       prompt=("readhost", True, "abc")), "3")
 
     def test_native_prompt(self):
+        if os.name == "nt":
+            print(self.execute('[Console]::Write([LocalAIOutput]::TraceLog())'), flush=True)
         exe = sys.executable.replace("'", "''")
         command = f"""& '{exe}' -u -c 'print(input(chr(91)+chr(89)+chr(47)+chr(78)+chr(93)),end=str())'"""
         self.assertEqual(self.execute(command, prompt=("native", False, "y")), "[Y/N]y")
