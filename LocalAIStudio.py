@@ -628,11 +628,13 @@ function __LOCALAI_WriteError($record, $fallback = $false) {
     [Console]::Out.WriteLine($prefix + $payload)
 }
 
-# Start Windows PowerShell's native pipeline before the immutable thread
-# baseline. Never add unknown threads to that baseline after user code runs.
+# Desktop starts a CLR helper lazily during error rendering. Exercise that
+# path before recording host threads, without adding a record to $Error.
 if ($PSVersionTable.PSEdition -eq 'Desktop') {
-    & "$env:SystemRoot\System32\cmd.exe" /d /c exit 0 | Microsoft.PowerShell.Core\Out-Default
-    $null = [pscustomobject]@{Value=0} | Out-String
+    $null = [System.Management.Automation.ErrorRecord]::new(
+        [Exception]::new('startup'), 'startup',
+        [System.Management.Automation.ErrorCategory]::NotSpecified, $null) | Out-String
+    [GC]::Collect(2, [GCCollectionMode]::Forced, $false)
 }
 $ProgressPreference = $__LOCALAI_StartupProgress
 [Console]::Out.WriteLine('__LOCALAI_READY__')
